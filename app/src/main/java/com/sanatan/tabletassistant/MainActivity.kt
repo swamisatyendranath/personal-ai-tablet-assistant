@@ -149,7 +149,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun safePackage(pkg: String): Boolean =
-        pkg.matches(Regex("[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_]+)+"))
+        pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
 
     private fun shizukuAppManager() {
         if (!shizukuReady()) return
