@@ -57,8 +57,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
 
-    private var shizukuCommandService: IShizukuCommandService? = null
-    private var shizukuBinding = false
+    @Volatile private var shizukuCommandService: IShizukuCommandService? = null
+    @Volatile private var shizukuBinding = false
     private val pendingShizukuCommands = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, (Int, String) -> Unit>>()
     private val shizukuServiceArgs by lazy {
         Shizuku.UserServiceArgs(android.content.ComponentName(packageName, ShizukuCommandService::class.java.name))
@@ -757,14 +757,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     } else {
                         setImageDrawable(placeholder)
                         if (android.os.Build.VERSION.SDK_INT >= 29 && !thumbExecutor.isShutdown) {
-                            thumbExecutor.execute {
-                                val bmp = runCatching {
-                                    contentResolver.loadThumbnail(uri, android.util.Size(180, 180), null)
-                                }.getOrNull()
-                                if (bmp != null) {
-                                    thumbCache.put(uri, bmp)
-                                    runOnUiThread {
-                                        if (tag == uri) setImageBitmap(bmp)
+                            runCatching {
+                                thumbExecutor.execute {
+                                    val bmp = runCatching {
+                                        contentResolver.loadThumbnail(uri, android.util.Size(180, 180), null)
+                                    }.getOrNull()
+                                    if (bmp != null) {
+                                        thumbCache.put(uri, bmp)
+                                        runOnUiThread {
+                                            if (!isFinishing && !isDestroyed && tag == uri) setImageBitmap(bmp)
+                                        }
                                     }
                                 }
                             }
@@ -823,7 +825,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         AlertDialog.Builder(this).setTitle("Screenshot Manager").setView(panel)
             .setPositiveButton("Delete selected", null).setNegativeButton("Close", null).create().also { dialog ->
-                dialog.setOnDismissListener { thumbExecutor.shutdownNow() }
+                dialog.setOnDismissListener {
+                    thumbExecutor.shutdownNow()
+                    thumbCache.evictAll()
+                }
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         val chosen = selected.map { rows[it].uri }
@@ -963,46 +968,111 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
     private fun pickVaultFile(){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},71)}
     @Deprecated("legacy callback")
-    override fun onActivityResult(req:Int,res:Int,data:Intent?){
-        super.onActivityResult(req,res,data)
-        if(req==71 && res==RESULT_OK){pendingUri=data?.data;if(pendingUri!=null)verifyDevice{encryptPickedFile()}}
-        if(req==72){val act=authAction;authAction=null;if(res==RESULT_OK) act?.invoke()}
-        if(req==73 && res==RESULT_OK){try{val out=data?.data; if(out!=null) contentResolver.openOutputStream(out)?.use{stream->stream.write(exportBytes ?: byteArrayOf())}; say("Vault file चुनी गई जगह पर export हो गई।")}catch(e:Exception){say("Export error: "+e.localizedMessage)}finally{exportBytes=null}}
-        if(req==74){pendingDeleteUris.clear(); say(if(res==RESULT_OK) "Android ने selected photos delete कर दीं।" else "Delete cancel हुई।")}
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        when (req) {
+            71 -> {
+                val uri = if (res == RESULT_OK) data?.data else null
+                pendingUri = uri
+                if (uri != null) verifyDevice { encryptPickedFile() }
+            }
+            72 -> {
+                val act = authAction
+                authAction = null
+                if (res == RESULT_OK) act?.invoke()
+            }
+            73 -> {
+                try {
+                    if (res == RESULT_OK) {
+                        val out = data?.data
+                        if (out != null) {
+                            contentResolver.openOutputStream(out)?.use { stream ->
+                                stream.write(exportBytes ?: byteArrayOf())
+                            }
+                            say("Vault file चुनी गई जगह पर export हो गई।")
+                        } else {
+                            say("Export destination नहीं मिला।")
+                        }
+                    } else {
+                        say("Vault export cancel हुआ।")
+                    }
+                } catch (e: Exception) {
+                    say("Export error: " + e.localizedMessage)
+                } finally {
+                    exportBytes = null
+                }
+            }
+            74 -> {
+                pendingDeleteUris.clear()
+                say(if (res == RESULT_OK) "Android ने selected photos delete कर दीं।" else "Delete cancel हुई।")
+            }
+            81 -> {
+                val treeUri = if (res == RESULT_OK) data?.data else null
+                if (treeUri != null) {
+                    val flags = (data?.flags ?: 0) and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
+                    say("Folder चुन लिया गया।")
+                }
+            }
+        }
     }
-    private fun verifyDevice(done:()->Unit){
-        val km=getSystemService(KEYGUARD_SERVICE) as KeyguardManager
-        if(!km.isDeviceSecure){AlertDialog.Builder(this).setMessage("Private Vault के लिए पहले device PIN/Pattern/Password लगाएँ।").setPositiveButton("Settings"){_,_->startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))}.setNegativeButton("Cancel",null).show();return}
-        authAction=done
-        val intent=km.createConfirmDeviceCredentialIntent("Verify device owner","Private Vault में file सुरक्षित करने के लिए")
-        if(intent!=null)startActivityForResult(intent,72) else done()
+
+    private fun verifyDevice(done: () -> Unit) {
+        val km = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        if (!km.isDeviceSecure) {
+            AlertDialog.Builder(this)
+                .setMessage("Private Vault के लिए पहले device PIN/Pattern/Password लगाएँ।")
+                .setPositiveButton("Settings") { _, _ -> startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        val intent = km.createConfirmDeviceCredentialIntent("Verify device owner", "Private Vault में file सुरक्षित करने के लिए")
+        if (intent != null) {
+            authAction = done
+            startActivityForResult(intent, 72)
+        } else {
+            authAction = null
+            done()
+        }
     }
+
     private fun exportVaultFile(file: File) {
         try {
-            val raw=file.readBytes()
-            val iv=raw.copyOfRange(0,12)
-            val encrypted=raw.copyOfRange(12,raw.size)
-            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE,vaultKey(),javax.crypto.spec.GCMParameterSpec(128,iv))
-            exportBytes=cipher.doFinal(encrypted)
-            exportName=file.name.removeSuffix(".vault")
+            val raw = file.readBytes()
+            val iv = raw.copyOfRange(0, 12)
+            val encrypted = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, vaultKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+            exportBytes = cipher.doFinal(encrypted)
+            exportName = file.name.removeSuffix(".vault")
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type="application/octet-stream"
-                putExtra(Intent.EXTRA_TITLE,exportName)
-            },73)
-        } catch(e:Exception) { say("Vault decrypt failed: "+e.localizedMessage) }
+                addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE, exportName)
+            }, 73)
+        } catch (e: Exception) {
+            exportBytes = null
+            say("Vault decrypt failed: " + e.localizedMessage)
+        }
     }
-    private fun encryptPickedFile(){
-        try{
-            val u=pendingUri?:return
-            val name=contentResolver.query(u,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else "private_file"}?:"private_file"
-            val data=contentResolver.openInputStream(u)?.use{it.readBytes()}?:error("Cannot read file")
-            val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,vaultKey())
-            val encrypted=cipher.doFinal(data)
-            val safe=name.replace(Regex("[^A-Za-z0-9._-]"),"_")
-            File(vault,System.currentTimeMillis().toString()+"_"+safe+".vault").writeBytes(cipher.iv+encrypted)
-            pendingUri=null;say("फाइल encrypted Private Vault में सुरक्षित हो गई।")
-        }catch(e:Exception){say("Vault error: "+e.localizedMessage)}
+
+    private fun encryptPickedFile() {
+        try {
+            val u = pendingUri ?: return
+            val name = contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else "private_file" } ?: "private_file"
+            val data = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: error("Cannot read file")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, vaultKey())
+            val encrypted = cipher.doFinal(data)
+            val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            File(vault, System.currentTimeMillis().toString() + "_" + safe + ".vault").writeBytes(cipher.iv + encrypted)
+            say("फाइल encrypted Private Vault में सुरक्षित हो गई।")
+        } catch (e: Exception) {
+            say("Vault error: " + e.localizedMessage)
+        } finally {
+            pendingUri = null
+        }
     }
     private fun vaultKey():SecretKey{
         val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
@@ -1042,6 +1112,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         shizukuCommandService = null
         shizukuBinding = false
+        pendingShizukuCommands.clear()
+        pendingDeleteUris.clear()
+        afterImagePermission = null
+        authAction = null
+        exportBytes = null
+        pendingUri = null
         speech?.destroy()
         if (::tts.isInitialized) tts.shutdown()
         super.onDestroy()
