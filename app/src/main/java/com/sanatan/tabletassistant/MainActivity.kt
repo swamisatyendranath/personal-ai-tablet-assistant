@@ -28,8 +28,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var status: TextView
     private lateinit var tts: TextToSpeech
     private var speech: SpeechRecognizer? = null
-    private var pendingUri: Uri? = null
     private var authAction: (() -> Unit)? = null
+    private var authCancellationSignal: android.os.CancellationSignal? = null
     private var exportBytes: ByteArray? = null
     private var exportName: String = "private_file"
     private var pendingDeleteUris: ArrayList<Uri> = arrayListOf()
@@ -60,6 +60,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Volatile private var shizukuCommandService: IShizukuCommandService? = null
     @Volatile private var shizukuBinding = false
     private val pendingShizukuCommands = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, (Int, String) -> Unit>>()
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        shizukuCommandService = null
+        shizukuBinding = false
+        while (true) {
+            val item = pendingShizukuCommands.poll() ?: break
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) item.second(-1, "Shizuku service disconnected. Please retry.")
+            }
+        }
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) refreshShizukuStatus()
+        }
+    }
     private val shizukuServiceArgs by lazy {
         Shizuku.UserServiceArgs(android.content.ComponentName(packageName, ShizukuCommandService::class.java.name))
             .daemon(false).processNameSuffix("commands").version(1)
@@ -87,6 +100,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(0xFF10131B.toInt())
@@ -973,8 +987,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         when (req) {
             71 -> {
                 val uri = if (res == RESULT_OK) data?.data else null
-                pendingUri = uri
-                if (uri != null) verifyDevice { encryptPickedFile() }
+                if (uri != null) verifyDevice { encryptPickedFile(uri) }
             }
             72 -> {
                 val act = authAction
@@ -1027,6 +1040,41 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 .show()
             return
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            authAction = null
+            authCancellationSignal?.cancel()
+            val signal = android.os.CancellationSignal().also { authCancellationSignal = it }
+            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("Verify device owner")
+                .setSubtitle("Private Vault में file सुरक्षित करने के लिए")
+                .setAllowedAuthenticators(
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+                .build()
+            prompt.authenticate(
+                signal,
+                mainExecutor,
+                object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                        if (authCancellationSignal === signal) authCancellationSignal = null
+                        if (!isFinishing && !isDestroyed) done()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        if (authCancellationSignal === signal) authCancellationSignal = null
+                        if (!isFinishing && !isDestroyed &&
+                            errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
+                            errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        ) {
+                            say("Authentication failed: ${errString ?: errorCode}")
+                        }
+                    }
+                }
+            )
+            return
+        }
+        @Suppress("DEPRECATION")
         val intent = km.createConfirmDeviceCredentialIntent("Verify device owner", "Private Vault में file सुरक्षित करने के लिए")
         if (intent != null) {
             authAction = done
@@ -1056,9 +1104,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun encryptPickedFile() {
+    private fun encryptPickedFile(u: Uri) {
         try {
-            val u = pendingUri ?: return
             val name = contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else "private_file" } ?: "private_file"
             val data = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: error("Cannot read file")
@@ -1070,8 +1117,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             say("फाइल encrypted Private Vault में सुरक्षित हो गई।")
         } catch (e: Exception) {
             say("Vault error: " + e.localizedMessage)
-        } finally {
-            pendingUri = null
         }
     }
     private fun vaultKey():SecretKey{
@@ -1105,6 +1150,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         shizukuStatusHandler.removeCallbacks(shizukuStatusRefresh)
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
         runCatching {
             if (shizukuCommandService != null || shizukuBinding) {
                 Shizuku.unbindUserService(shizukuServiceArgs, shizukuServiceConnection, true)
@@ -1115,9 +1161,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pendingShizukuCommands.clear()
         pendingDeleteUris.clear()
         afterImagePermission = null
+        authCancellationSignal?.cancel()
+        authCancellationSignal = null
         authAction = null
         exportBytes = null
-        pendingUri = null
         speech?.destroy()
         if (::tts.isInitialized) tts.shutdown()
         super.onDestroy()
