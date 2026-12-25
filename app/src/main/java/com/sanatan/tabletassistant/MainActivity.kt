@@ -668,7 +668,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
                 val dup=groups.values.filter{it.size>1}; val extras=dup.sumOf{it.size-1}
                 runOnUiThread{
-                    val detail=if(dup.isEmpty()) "कोई exact duplicate नहीं मिली।" else "Groups: "+dup.size+"\\nExtra copies: "+extras+"\\n\\n"+dup.take(30).joinToString("\\n\\n"){it.joinToString("\\n")}\n                    AlertDialog.Builder(this).setTitle("Duplicate photo report").setMessage(detail+"\\n\\nGallery में review करके ही delete करें।")
+                    val detail = if (dup.isEmpty()) "कोई exact duplicate नहीं मिली।" else "Groups: " + dup.size + "\nExtra copies: " + extras + "\n\n" + dup.take(30).joinToString("\n\n") { it.joinToString("\n") }
                         .setPositiveButton("Open Gallery"){_,_->openGallery()}.setNegativeButton("Close",null).show()
                     status.text="Scan complete: "+extras+" duplicate copies."
                 }
