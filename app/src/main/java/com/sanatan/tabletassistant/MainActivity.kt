@@ -33,6 +33,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val tabButtons = ArrayList<Button>()
     private val tabContainers = ArrayList<LinearLayout>()
     private var activeTab = 0
+    private var useEnglish = false
+    private val prefs by lazy { getSharedPreferences("assistant_prefs", MODE_PRIVATE) }
+    private lateinit var subtitleView: TextView
+    private lateinit var langHiBtn: Button
+    private lateinit var langEnBtn: Button
+    private lateinit var heroTitleView: TextView
+    private lateinit var heroSubtitleView: TextView
+    private lateinit var cmdInput: EditText
+    private lateinit var cmdRunBtn: Button
     private lateinit var tts: TextToSpeech
     private var speech: SpeechRecognizer? = null
     private var authAction: (() -> Unit)? = null
@@ -116,14 +125,74 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
 
+    private fun msg(hi: String, en: String): String = if (useEnglish) en else hi
+
+    private fun applyTtsLocale() {
+        if (!::tts.isInitialized) return
+        val preferred = if (useEnglish) {
+            Locale.Builder().setLanguage("en").setRegion("IN").build()
+        } else {
+            Locale.Builder().setLanguage("hi").setRegion("IN").build()
+        }
+        val statusCode = runCatching { tts.isLanguageAvailable(preferred) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val chosen = if (useEnglish && statusCode < TextToSpeech.LANG_AVAILABLE) Locale.US else preferred
+        runCatching { tts.language = chosen }
+    }
+
+    private fun refreshLanguageUi() {
+        if (::langHiBtn.isInitialized && ::langEnBtn.isInitialized) {
+            val hiActive = !useEnglish
+            langHiBtn.background = if (hiActive) roundedBg(0xFF28426E.toInt(), 8, 0xFFFFD479.toInt(), 1) else roundedBg(0x00000000, 8)
+            langHiBtn.setTextColor(if (hiActive) 0xFFFFD479.toInt() else 0xFFCCD2DF.toInt())
+            langHiBtn.setTypeface(null, if (hiActive) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+
+            langEnBtn.background = if (!hiActive) roundedBg(0xFF28426E.toInt(), 8, 0xFFFFD479.toInt(), 1) else roundedBg(0x00000000, 8)
+            langEnBtn.setTextColor(if (!hiActive) 0xFFFFD479.toInt() else 0xFFCCD2DF.toInt())
+            langEnBtn.setTypeface(null, if (!hiActive) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+        if (::subtitleView.isInitialized) {
+            subtitleView.text = msg(
+                "Xiaomi Pad • Hindi & English voice • Privacy-first",
+                "Xiaomi Pad • English & Hindi voice • Privacy-first"
+            )
+        }
+        if (::heroTitleView.isInitialized && ::heroSubtitleView.isInitialized) {
+            heroTitleView.text = msg("🎙 हिंदी में बोलकर आदेश दें", "🎙 Speak a Voice Command")
+            heroSubtitleView.text = msg(
+                "YouTube, Home, Back, Notifications, Storage, Vault या Duplicate scan बोलें",
+                "Speak YouTube, Home, Back, Notifications, Quick Settings, Storage, Vault, or Open <app>"
+            )
+        }
+        if (::cmdInput.isInitialized && ::cmdRunBtn.isInitialized) {
+            cmdInput.hint = msg(
+                "आदेश लिखें (जैसे: Open YouTube, Home, Vault, Storage)…",
+                "Type a command (e.g. Open YouTube, Home, Vault, Storage)…"
+            )
+            cmdRunBtn.text = msg("चलाएँ", "Run")
+        }
+    }
+
+    private fun setLanguage(english: Boolean, announce: Boolean = true) {
+        if (useEnglish == english && announce) return
+        useEnglish = english
+        prefs.edit().putBoolean("use_english", useEnglish).apply()
+        refreshLanguageUi()
+        applyTtsLocale()
+        if (announce) {
+            say(msg("भाषा हिंदी में सेट की गई।", "Language switched to English."))
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("active_tab", activeTab)
+        outState.putBoolean("use_english", useEnglish)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeTab = savedInstanceState?.getInt("active_tab", 0)?.coerceIn(0, 3) ?: 0
+        useEnglish = savedInstanceState?.getBoolean("use_english") ?: prefs.getBoolean("use_english", false)
         tts = TextToSpeech(this, this)
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
@@ -184,12 +253,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
 
         selectTab(activeTab)
+        refreshLanguageUi()
         setContentView(root)
         root.requestApplyInsets()
     }
 
     private fun buildTopBar() {
-        val wide = resources.configuration.screenWidthDp >= 480
+        val wide = resources.configuration.screenWidthDp >= 520
         val topBar = LinearLayout(this).apply {
             orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = if (wide) android.view.Gravity.CENTER_VERTICAL else android.view.Gravity.START
@@ -204,13 +274,43 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(0xFFFFD479.toInt())
             isSingleLine = false
         }, fullWidthParams())
-        titleBlock.addView(TextView(this).apply {
-            text = "Xiaomi Pad • Hindi voice • Privacy-first"
+        subtitleView = TextView(this).apply {
             textSize = 13f
             setTextColor(0xFFCCD2DF.toInt())
             setPadding(0, dp(2), 0, 0)
             isSingleLine = false
-        }, fullWidthParams())
+        }
+        titleBlock.addView(subtitleView, fullWidthParams())
+
+        val langToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = roundedBg(0xFF171E2C.toInt(), 10, 0xFF28344B.toInt(), 1)
+        }
+        langHiBtn = Button(this).apply {
+            text = "HI"
+            isAllCaps = false
+            textSize = 12f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { setLanguage(false) }
+        }
+        langEnBtn = Button(this).apply {
+            text = "EN"
+            isAllCaps = false
+            textSize = 12f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { setLanguage(true) }
+        }
+        langToggle.addView(langHiBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(2) })
+        langToggle.addView(langEnBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         shizukuStatusView = TextView(this).apply {
             textSize = 12f
@@ -220,12 +320,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             isClickable = true
             setOnClickListener { shizukuControl() }
         }
+
+        val rightControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        rightControls.addView(langToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+        rightControls.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
         if (wide) {
             topBar.addView(titleBlock, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) })
-            topBar.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            topBar.addView(rightControls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         } else {
             topBar.addView(titleBlock, fullWidthParams(bottomMarginDp = 8))
-            topBar.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            topBar.addView(rightControls, fullWidthParams())
         }
         root.addView(topBar, fullWidthParams(bottomMarginDp = 10))
         refreshShizukuStatus()
@@ -326,7 +434,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             })
         }
-        status.text = "नमस्ते! सुविधा चुनें या हिंदी में आदेश दें।"
+        status.text = msg(
+            "नमस्ते! सुविधा चुनें या हिंदी/अंग्रेज़ी में आदेश दें।",
+            "Hello! Pick a tool or speak/type a command."
+        )
         logCard.addView(status, fullWidthParams())
 
         logCard.addView(android.view.View(this).apply {
@@ -342,7 +453,58 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         logScroll.addView(actionLogView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         logCard.addView(logScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(96)))
-        tab.addView(logCard, fullWidthParams(bottomMarginDp = 12))
+        tab.addView(logCard, fullWidthParams(bottomMarginDp = 10))
+
+        // Typed command input + Run button directly under the Assistant Response / Action Log card
+        val cmdRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        cmdInput = EditText(this).apply {
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFF9AA5B8.toInt())
+            isSingleLine = false
+            maxLines = 3
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBg(0xFF1A2233.toInt(), 12, 0xFF334463.toInt(), 1)
+        }
+        val submitTyped = {
+            val raw = cmdInput.text?.toString()?.trim().orEmpty()
+            if (raw.isEmpty()) {
+                say(msg("कृपया पहले कोई आदेश लिखें।", "Please type a command first."))
+            } else {
+                cmdInput.setText("")
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.hideSoftInputFromWindow(cmdInput.windowToken, 0)
+                status.text = msg("आदेश: $raw", "Command: $raw")
+                voiceCommand(raw)
+            }
+        }
+        cmdInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
+                actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            ) {
+                submitTyped()
+                true
+            } else false
+        }
+        cmdRunBtn = Button(this).apply {
+            isAllCaps = false
+            isSingleLine = false
+            textSize = 14f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF2B5B9E.toInt(), 12, 0xFF5A8DEE.toInt(), 1)
+            setOnClickListener { submitTyped() }
+        }
+        cmdRow.addView(cmdInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        cmdRow.addView(cmdRunBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        tab.addView(cmdRow, fullWidthParams(bottomMarginDp = 12))
 
         // Prominent Voice Command hero button
         val hero = LinearLayout(this).apply {
@@ -353,20 +515,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             isFocusable = true
             setOnClickListener { listen() }
         }
-        hero.addView(TextView(this).apply {
-            text = "🎙 हिंदी में बोलकर आदेश दें"
+        heroTitleView = TextView(this).apply {
             textSize = 18f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(0xFFFFFFFF.toInt())
             isSingleLine = false
-        }, fullWidthParams())
-        hero.addView(TextView(this).apply {
-            text = "Voice command hero • Speak YouTube, Home, Back, Notifications, Storage, Vault, or Duplicate scan"
+        }
+        hero.addView(heroTitleView, fullWidthParams())
+        heroSubtitleView = TextView(this).apply {
             textSize = 13f
             setTextColor(0xFFD6E2F5.toInt())
             setPadding(0, dp(4), 0, 0)
             isSingleLine = false
-        }, fullWidthParams())
+        }
+        hero.addView(heroSubtitleView, fullWidthParams())
         tab.addView(hero, fullWidthParams(bottomMarginDp = 14))
 
         // Quick action chips (6 chips)
@@ -793,55 +955,148 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     private fun say(s: String) { status.text=s; if (::tts.isInitialized) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "status") }
 
+    private fun voiceLocaleTag(): String = if (useEnglish) "en-IN" else "hi-IN"
+
+    private fun launchVoiceIntentFallback() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLocaleTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLocaleTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, msg("अपना आदेश बोलिए", "Speak your command"))
+        }
+        runCatching {
+            startActivityForResult(intent, 12)
+        }.onFailure {
+            say(msg("Speech recognition उपलब्ध नहीं है। ऊपर लिखकर आदेश दें।", "Speech recognition is unavailable. Please type your command above."))
+        }
+    }
+
     private fun listen() {
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 11); return }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { say("Speech recognition उपलब्ध नहीं है।"); return }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 11)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            launchVoiceIntentFallback()
+            return
+        }
         speech?.destroy()
-        speech=SpeechRecognizer.createSpeechRecognizer(this)
-        speech?.setRecognitionListener(object: android.speech.RecognitionListener {
-            override fun onReadyForSpeech(p: Bundle?) { status.text="सुन रहा हूँ…" }
+        speech = SpeechRecognizer.createSpeechRecognizer(this)
+        speech?.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(p: Bundle?) {
+                status.text = msg("सुन रहा हूँ…", "Listening…")
+            }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(v: Float) {}
             override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() { status.text="समझ रहा हूँ…" }
-            override fun onError(e: Int) { say("आवाज़ पहचानने में समस्या ("+e+")") }
-            override fun onResults(b: Bundle?) { val q=b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty(); status.text="आपने कहा: "+q; voiceCommand(q) }
+            override fun onEndOfSpeech() {
+                status.text = msg("समझ रहा हूँ…", "Processing…")
+            }
+            override fun onError(e: Int) {
+                when (e) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        say(
+                            msg(
+                                "आवाज़ साफ़ समझ नहीं आई (No match)। फिर बोलें या ऊपर command लिखें।",
+                                "Couldn't catch that (No match). Please speak again or type a command above."
+                            )
+                        )
+                    }
+                    SpeechRecognizer.ERROR_CLIENT,
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_AUDIO,
+                    SpeechRecognizer.ERROR_SERVER -> launchVoiceIntentFallback()
+                    else -> say(
+                        msg(
+                            "आवाज़ पहचानने में समस्या ($e)। ऊपर command लिख सकते हैं।",
+                            "Speech error ($e). You can also type your command above."
+                        )
+                    )
+                }
+            }
+            override fun onResults(b: Bundle?) {
+                val q = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (q.isEmpty()) {
+                    onError(SpeechRecognizer.ERROR_NO_MATCH)
+                    return
+                }
+                status.text = msg("आपने कहा: $q", "Heard: $q")
+                voiceCommand(q)
+            }
             override fun onPartialResults(b: Bundle?) {}
-            override fun onEvent(e: Int,b: Bundle?) {}
+            override fun onEvent(e: Int, b: Bundle?) {}
         })
-        speech?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "अपना आदेश बोलिए")
-        })
+        runCatching {
+            speech?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLocaleTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLocaleTag())
+                putExtra(RecognizerIntent.EXTRA_PROMPT, msg("अपना आदेश बोलिए", "Speak your command"))
+            })
+        }.onFailure {
+            launchVoiceIntentFallback()
+        }
     }
 
     private fun voiceCommand(q: String) {
-        val s=q.lowercase(Locale.ROOT)
+        val raw = q.trim()
+        val s = raw.lowercase(Locale.ROOT)
         when {
             "youtube" in s || "यूट्यूब" in s -> openNamedApp("youtube")
-            "होम" in s || s=="home" -> global("home")
-            "वापस" in s || s=="back" -> global("back")
+            "होम" in s || s == "home" || s == "go home" -> global("home")
+            "वापस" in s || s == "back" || s == "go back" -> global("back")
             "notification" in s || "नोटिफिकेशन" in s -> global("notifications")
             "quick settings" in s || "क्विक सेटिंग" in s -> global("quick_settings")
-            "वाईफाई" in s || "wi-fi" in s -> startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            "वाईफाई" in s || "wi-fi" in s || "wifi" in s -> startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
             "ब्लूटूथ" in s || "bluetooth" in s -> startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             "duplicate" in s || "डुप्लीकेट" in s -> scanDuplicates()
             "vault" in s || "वॉल्ट" in s -> showVault()
             "storage" in s || "स्टोरेज" in s -> storageInfo()
-            else -> say("यह voice command अभी उपलब्ध नहीं है। Dashboard से सुविधा खोलें।")
+            "photos" in s || "फोटो" in s -> managePhotos()
+            "screenshot" in s || "स्क्रीनशॉट" in s -> manageScreenshots()
+            "ram" in s || "memory" in s || "मेमोरी" in s -> memoryOptimizer()
+            "shizuku" in s -> shizukuControl()
+            s == "apps" || s == "installed apps" || s == "ऐप्स" -> showApps()
+            s.startsWith("open ") || s.startsWith("launch ") || "खोलो" in s || "खोलें" in s -> {
+                val appQuery = raw
+                    .replace(Regex("^(open|launch)\\s+", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(खोलो|खोलें|app|को)"), "")
+                    .trim()
+                if (appQuery.isNotEmpty()) openNamedApp(appQuery)
+                else showApps()
+            }
+            else -> say(
+                msg(
+                    "यह command उपलब्ध नहीं है। 'Open <app>', Home, Storage, Vault या Duplicate scan आज़माएँ।",
+                    "Command not recognized. Try 'Open <app>', Home, Back, Storage, Vault, or Duplicate scan."
+                )
+            )
         }
     }
 
-    private fun global(a: String) { if (TabletAccessibilityService.instance?.runLocalAction(a)!=true) say("पहले Accessibility अनुमति चालू करें।") }
+    private fun global(a: String) {
+        if (TabletAccessibilityService.instance?.runLocalAction(a) != true) {
+            say(msg("पहले Accessibility अनुमति चालू करें।", "Please enable Accessibility permission first."))
+        }
+    }
     private fun chooseGlobal() {
         val a=arrayOf("Home","Back","Notifications","Quick Settings")
         AlertDialog.Builder(this).setTitle("Device controls").setItems(a){_,i->global(arrayOf("home","back","notifications","quick_settings")[i])}.show()
     }
-    private fun openNamedApp(name:String) {
-        val list=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
-        val a=list.firstOrNull{it.loadLabel(packageManager).toString().contains(name,true)}?.activityInfo
-        if(a!=null) startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.packageName,a.name)) else say(name+" app नहीं मिला।")
+    private fun openNamedApp(name: String) {
+        val list = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val a = list.firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) }?.activityInfo
+        if (a != null) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.packageName, a.name))
+                status.text = msg("$name खोला जा रहा है…", "Opening $name…")
+            }.onFailure {
+                say(msg("$name app नहीं खुल सका।", "Could not open $name."))
+            }
+        } else {
+            say(msg("$name app नहीं मिला।", "$name app not found."))
+        }
     }
 
 
@@ -972,17 +1227,160 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun showApps() {
-        val list=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0).distinctBy{it.activityInfo.packageName}.sortedBy{it.loadLabel(packageManager).toString()}
-        val labels=list.map{it.loadLabel(packageManager).toString()}.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Installed apps ("+list.size+")").setItems(labels){_,i->
-            val a=list[i].activityInfo
-            AlertDialog.Builder(this).setTitle(a.loadLabel(packageManager).toString()).setItems(arrayOf("Open app","App info / Uninstall")){_,j->
-                if(j==0) runCatching {
-                    startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.packageName,a.name))
-                }.onFailure { say("App launch नहीं हो सकी।") }
-                else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+a.packageName)))
-            }.show()
-        }.show()
+        val allApps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .distinctBy { it.activityInfo.packageName }
+            .map {
+                val ai = it.activityInfo
+                Triple(it.loadLabel(packageManager).toString(), ai.packageName, it)
+            }
+            .sortedBy { it.first.lowercase(Locale.ROOT) }
+        if (allApps.isEmpty()) {
+            say(msg("कोई app नहीं मिली।", "No apps found."))
+            return
+        }
+        val filtered = ArrayList(allApps)
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+            setPadding(dp(12), dp(8), dp(12), 0)
+        }
+        val searchBox = EditText(this).apply {
+            hint = msg("App खोजें…", "Search apps…")
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFF9AA5B8.toInt())
+            isSingleLine = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBg(0xFF1A2233.toInt(), 10, 0xFF334463.toInt(), 1)
+        }
+        wrap.addView(searchBox, fullWidthParams(bottomMarginDp = 6))
+        val countLabel = TextView(this).apply {
+            text = "${filtered.size} / ${allApps.size} apps"
+            textSize = 12f
+            setTextColor(0xFFB8C0CE.toInt())
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+            isSingleLine = false
+        }
+        wrap.addView(countLabel, fullWidthParams())
+
+        val iconCache = android.util.LruCache<String, android.graphics.drawable.Drawable>(120)
+        val iconExecutor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val fallbackIcon = getDrawable(android.R.drawable.sym_def_app_icon)
+        val iconSize = dp(40)
+
+        val list = ListView(this)
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = filtered.size
+            override fun getItem(position: Int) = filtered[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View {
+                val item = filtered[position]
+                val pkg = item.second
+                val resolveInfo = item.third
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }
+                val iconView = ImageView(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    tag = pkg
+                    val cached = iconCache.get(pkg)
+                    if (cached != null) {
+                        setImageDrawable(cached)
+                    } else {
+                        setImageDrawable(fallbackIcon)
+                        if (!iconExecutor.isShutdown) {
+                            runCatching {
+                                iconExecutor.execute {
+                                    val loaded = runCatching {
+                                        resolveInfo.activityInfo.loadUnbadgedIcon(packageManager)
+                                    }.getOrElse {
+                                        runCatching { resolveInfo.loadIcon(packageManager) }.getOrNull()
+                                    }
+                                    if (loaded != null) {
+                                        iconCache.put(pkg, loaded)
+                                        runOnUiThread {
+                                            if (!isFinishing && !isDestroyed && tag == pkg) {
+                                                setImageDrawable(loaded)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val textCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, dp(4), 0)
+                }
+                textCol.addView(TextView(this@MainActivity).apply {
+                    text = item.first
+                    textSize = 15f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    isSingleLine = false
+                }, fullWidthParams())
+                textCol.addView(TextView(this@MainActivity).apply {
+                    text = pkg
+                    textSize = 11f
+                    setTextColor(0xFF9AA5B8.toInt())
+                    isSingleLine = false
+                }, fullWidthParams())
+                row.addView(iconView)
+                row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                return row
+            }
+        }
+        list.adapter = adapter
+        wrap.addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, boundedListHeight()))
+
+        searchBox.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val query = s?.toString()?.trim().orEmpty()
+                filtered.clear()
+                if (query.isEmpty()) {
+                    filtered.addAll(allApps)
+                } else {
+                    allApps.filterTo(filtered) {
+                        it.first.contains(query, ignoreCase = true) || it.second.contains(query, ignoreCase = true)
+                    }
+                }
+                countLabel.text = "${filtered.size} / ${allApps.size} apps"
+                adapter.notifyDataSetChanged()
+            }
+        })
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Installed apps (${allApps.size})")
+            .setView(wrap)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.setOnDismissListener {
+            iconExecutor.shutdownNow()
+            iconCache.evictAll()
+        }
+        list.setOnItemClickListener { _, _, position, _ ->
+            val selected = filtered[position]
+            val a = selected.third.activityInfo
+            AlertDialog.Builder(this)
+                .setTitle(selected.first)
+                .setItems(arrayOf("Open app", "App info / Uninstall")) { _, j ->
+                    if (j == 0) {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.packageName, a.name))
+                        }.onFailure { say(msg("App launch नहीं हो सकी।", "Could not open app.")) }
+                    } else {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.packageName)))
+                    }
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+        dialog.show()
     }
 
     private fun pinShortcut() {
@@ -1341,6 +1739,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         when (req) {
+            12 -> {
+                val q = if (res == RESULT_OK) {
+                    data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+                } else ""
+                if (q.isNotEmpty()) {
+                    status.text = msg("आपने कहा: $q", "Heard: $q")
+                    voiceCommand(q)
+                } else {
+                    say(
+                        msg(
+                            "आवाज़ नहीं मिली। फिर बोलें या ऊपर command लिखें।",
+                            "No speech captured. Please try again or type a command above."
+                        )
+                    )
+                }
+            }
             71 -> {
                 val uri = if (res == RESULT_OK) data?.data else null
                 if (uri != null) verifyDevice { encryptPickedFile(uri) }
@@ -1487,7 +1901,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(req, perms, grants)
         when (req) {
-            11 -> if (grants.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) listen() else say("Microphone permission नहीं मिली।")
+            11 -> if (grants.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) listen()
+                else say(msg("Microphone permission नहीं मिली।", "Microphone permission denied."))
             32, 33, 34 -> {
                 val action = afterImagePermission
                 afterImagePermission = null
@@ -1499,7 +1914,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(code: Int) {
         if (code == TextToSpeech.SUCCESS) {
-            tts.language = Locale.Builder().setLanguage("hi").setRegion("IN").build()
+            applyTtsLocale()
         }
     }
 
