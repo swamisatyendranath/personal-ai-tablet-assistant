@@ -12,7 +12,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.TextToSpeech
+import android.speech.tts.TextToSpeech
 import android.widget.*
 import java.io.File
 import java.security.KeyStore
