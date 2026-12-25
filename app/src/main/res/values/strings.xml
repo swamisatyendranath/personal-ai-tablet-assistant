@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Personal AI Assistant</string>
+    <string name="accessibility_description">Runs only the local commands you choose, such as Home, Back, notifications and Quick Settings.</string>
+</resources>
