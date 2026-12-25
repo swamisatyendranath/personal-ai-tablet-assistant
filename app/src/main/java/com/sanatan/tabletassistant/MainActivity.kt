@@ -29,6 +29,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speech: SpeechRecognizer? = null
     private var pendingUri: Uri? = null
     private var authAction: (() -> Unit)? = null
+    private var exportBytes: ByteArray? = null
+    private var exportName: String = "private_file"
     private val vault by lazy { File(filesDir, "vault").apply { mkdirs() } }
     private val keyAlias = "personal_tablet_vault"
 
@@ -169,6 +171,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES),33); return
         }
+        if(android.os.Build.VERSION.SDK_INT<33 && checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE),32); return
+        }
         say("Photos scan हो रही हैं…")
         Thread {
             try {
@@ -217,7 +222,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun showVault() {
         val files=vault.listFiles()?.filter{it.isFile}?: emptyList()
         val labels=files.map{it.name.removeSuffix(".vault")}.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Private Vault • Device lock protected").setItems(labels){_,i->say("Encrypted vault file: "+labels[i])}
+        AlertDialog.Builder(this).setTitle("Private Vault • Device lock protected").setItems(labels){_,i->verifyDevice{exportVaultFile(files[i])}}
             .setPositiveButton("Add file"){_,_->pickVaultFile()}.setNegativeButton("Close",null).show()
     }
     private fun pickVaultFile(){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},71)}
@@ -226,6 +231,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onActivityResult(req,res,data)
         if(req==71 && res==RESULT_OK){pendingUri=data?.data;if(pendingUri!=null)verifyDevice{encryptPickedFile()}}
         if(req==72 && res==RESULT_OK){authAction?.invoke();authAction=null}
+        if(req==73 && res==RESULT_OK){try{val out=data?.data; if(out!=null) contentResolver.openOutputStream(out)?.use{stream->stream.write(exportBytes ?: byteArrayOf())}; say("Vault file चुनी गई जगह पर export हो गई।")}catch(e:Exception){say("Export error: "+e.localizedMessage)}finally{exportBytes=null}}
     }
     private fun verifyDevice(done:()->Unit){
         val km=getSystemService(KEYGUARD_SERVICE) as KeyguardManager
@@ -233,6 +239,21 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         authAction=done
         val intent=km.createConfirmDeviceCredentialIntent("Verify device owner","Private Vault में file सुरक्षित करने के लिए")
         if(intent!=null)startActivityForResult(intent,72) else done()
+    }
+    private fun exportVaultFile(file: File) {
+        try {
+            val raw=file.readBytes()
+            val iv=raw.copyOfRange(0,12)
+            val encrypted=raw.copyOfRange(12,raw.size)
+            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE,vaultKey(),javax.crypto.spec.GCMParameterSpec(128,iv))
+            exportBytes=cipher.doFinal(encrypted)
+            exportName=file.name.removeSuffix(".vault")
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type="application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE,exportName)
+            },73)
+        } catch(e:Exception) { say("Vault decrypt failed: "+e.localizedMessage) }
     }
     private fun encryptPickedFile(){
         try{
