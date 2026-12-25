@@ -77,6 +77,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun say(s: String) { status.text=s; if (::tts.isInitialized) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "status") }
 
     private fun listen() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 11); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { say("Speech recognition उपलब्ध नहीं है।"); return }
         speech?.destroy()
         speech=SpeechRecognizer.createSpeechRecognizer(this)
