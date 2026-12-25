@@ -47,6 +47,26 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+
+    private var shizukuCommandService: IShizukuCommandService? = null
+    private var shizukuBinding = false
+    private val pendingShizukuCommands = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, (Int, String) -> Unit>>()
+    private val shizukuServiceArgs by lazy {
+        Shizuku.UserServiceArgs(android.content.ComponentName(packageName, ShizukuCommandService::class.java.name))
+            .daemon(false).processNameSuffix("commands").version(1)
+    }
+    private val shizukuServiceConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName?, binder: android.os.IBinder?) {
+            shizukuCommandService = IShizukuCommandService.Stub.asInterface(binder)
+            shizukuBinding = false
+            drainShizukuCommands()
+        }
+        override fun onServiceDisconnected(name: android.content.ComponentName?) {
+            shizukuCommandService = null
+            shizukuBinding = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
@@ -126,30 +146,55 @@ Android दूसरे apps का private cache चुपचाप साफ �
 
     private fun shizukuReady(): Boolean {
         val connected = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-        val granted = connected && runCatching { Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+        val supported = connected && runCatching { !Shizuku.isPreV11() && Shizuku.getVersion() >= 10 }.getOrDefault(false)
+        val granted = supported && runCatching { Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
         if (!connected) say("पहले Shizuku app में service Start करें।")
+        else if (!supported) say("Shizuku API 10 या नया संस्करण आवश्यक है।")
         else if (!granted) say("पहले Developer Control में Shizuku permission दें।")
-        return connected && granted
+        return connected && supported && granted
     }
+
 
     private fun runShizuku(command: String, done: (Int, String) -> Unit) {
         if (!shizukuReady()) return
-        say("Shizuku command चल रही है…")
-        Thread {
-            var code = -1
-            var output = ""
+        pendingShizukuCommands.add(command to done)
+        if (shizukuCommandService != null) {
+            drainShizukuCommands()
+        } else if (!shizukuBinding) {
             try {
-                val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-                val stdout = process.inputStream.bufferedReader().use { it.readText() }
-                val stderr = process.errorStream.bufferedReader().use { it.readText() }
-                code = process.waitFor()
-                output = (stdout + "
-" + stderr).trim().take(3500)
+                if (Shizuku.getVersion() < 10) {
+                    pendingShizukuCommands.poll()?.second?.invoke(-1, "Shizuku API 10 or newer is required.")
+                    return
+                }
+                shizukuBinding = true
+                Shizuku.bindUserService(shizukuServiceArgs, shizukuServiceConnection)
             } catch (e: Exception) {
-                output = e.localizedMessage ?: e.javaClass.simpleName
+                shizukuBinding = false
+                pendingShizukuCommands.poll()?.second?.invoke(-1, e.localizedMessage ?: "Could not start Shizuku service.")
             }
-            runOnUiThread { done(code, output) }
-        }.start()
+        }
+    }
+
+    private fun drainShizukuCommands() {
+        val service = shizukuCommandService ?: return
+        while (true) {
+            val item = pendingShizukuCommands.poll() ?: break
+            Thread {
+                var code = -1
+                var output = ""
+                try {
+                    val result = service.runCommand(item.first)
+                    val split = result.indexOf('\n')
+                    code = if (split >= 0) result.substring(0, split).trim().toIntOrNull() ?: -1 else -1
+                    output = if (split >= 0) result.substring(split + 1).trim() else result
+                } catch (e: Exception) {
+                    output = e.localizedMessage ?: e.javaClass.simpleName
+                }
+                val finalCode = code
+                val finalOutput = output
+                runOnUiThread { item.second(finalCode, finalOutput) }
+            }.start()
+        }
     }
 
     private fun safePackage(pkg: String): Boolean =
