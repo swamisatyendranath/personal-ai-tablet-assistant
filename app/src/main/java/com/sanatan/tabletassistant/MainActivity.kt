@@ -248,7 +248,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun safePackage(pkg: String): Boolean =
         pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
-
     private fun shizukuAppManager() {
         if (!shizukuReady()) return
         val apps = packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA or android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS)
@@ -498,7 +497,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .setNegativeButton("System app management"){_,_->startActivity(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))}
             .show()
     }
-
     private fun stuckAppRecovery() {
         val apps=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
             .distinctBy{it.activityInfo.packageName}.filter{it.activityInfo.packageName!=packageName}
@@ -669,7 +667,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val dup=groups.values.filter{it.size>1}; val extras=dup.sumOf{it.size-1}
                 runOnUiThread{
                     val detail = if (dup.isEmpty()) "कोई exact duplicate नहीं मिली।" else "Groups: " + dup.size + "\nExtra copies: " + extras + "\n\n" + dup.take(30).joinToString("\n\n") { it.joinToString("\n") }
-                        .setPositiveButton("Open Gallery"){_,_->openGallery()}.setNegativeButton("Close",null).show()
+                    AlertDialog.Builder(this).setTitle("Duplicate photo scan").setMessage(detail)
+                        .setPositiveButton("Open Gallery") { _, _ -> openGallery() }
+                        .setNegativeButton("Close", null).show()
                     status.text="Scan complete: "+extras+" duplicate copies."
                 }
             }catch(e:Exception){runOnUiThread{say("Photo scan error: "+e.localizedMessage)}}
