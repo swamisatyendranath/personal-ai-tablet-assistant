@@ -25,7 +25,14 @@ import rikka.shizuku.Shizuku
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var root: LinearLayout
+    private lateinit var contentScroll: ScrollView
     private lateinit var status: TextView
+    private lateinit var actionLogView: TextView
+    private lateinit var logScroll: ScrollView
+    private val actionLogEntries = ArrayList<String>()
+    private val tabButtons = ArrayList<Button>()
+    private val tabContainers = ArrayList<LinearLayout>()
+    private var activeTab = 0
     private lateinit var tts: TextToSpeech
     private var speech: SpeechRecognizer? = null
     private var authAction: (() -> Unit)? = null
@@ -96,25 +103,41 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (bottomMarginDp > 0) bottomMargin = dp(bottomMarginDp)
         }
 
+    private data class CardAction(val title: String, val subtitle: String, val onClick: () -> Unit)
+
+    private fun isTabletWidth(): Boolean = resources.configuration.screenWidthDp >= 600
+
+    private fun roundedBg(fillColor: Int, radiusDp: Int, strokeColor: Int = 0, strokeWidthDp: Int = 0): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(fillColor)
+            cornerRadius = radiusDp * resources.displayMetrics.density
+            if (strokeColor != 0 && strokeWidthDp > 0) {
+                setStroke(dp(strokeWidthDp), strokeColor)
+            }
+        }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("active_tab", activeTab)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeTab = savedInstanceState?.getInt("active_tab", 0)?.coerceIn(0, 3) ?: 0
         tts = TextToSpeech(this, this)
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(0xFF10131B.toInt())
-        }
-        val baseH = dp(18)
-        val baseV = dp(20)
+
+        val baseH = dp(16)
+        val baseTop = dp(14)
+        val baseBottom = dp(16)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.TOP
-            setPadding(baseH, baseV, baseH, dp(24))
+            setPadding(baseH, baseTop, baseH, baseBottom)
             setBackgroundColor(0xFF10131B.toInt())
         }
-        scroll.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        scroll.setOnApplyWindowInsetsListener { _, insets ->
+        root.setOnApplyWindowInsetsListener { _, insets ->
             val left: Int
             val top: Int
             val right: Int
@@ -131,22 +154,64 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     bottom = insets.systemWindowInsetBottom
                 }
             }
-            root.setPadding(baseH + left, baseV + top, baseH + right, dp(24) + bottom)
+            root.setPadding(baseH + left, baseTop + top, baseH + right, baseBottom + bottom)
             insets
         }
-        root.addView(TextView(this).apply {
+
+        buildTopBar()
+        buildNavStrip()
+
+        contentScroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(0xFF10131B.toInt())
+        }
+        val tabHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+            setPadding(0, dp(10), 0, dp(12))
+        }
+        contentScroll.addView(tabHost, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(contentScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        tabContainers.clear()
+        val assistantTab = buildAssistantTab()
+        val cleanupTab = buildCleanupTab()
+        val vaultTab = buildVaultTab()
+        val systemTab = buildSystemTab()
+        listOf(assistantTab, cleanupTab, vaultTab, systemTab).forEach { tab ->
+            tabContainers.add(tab)
+            tabHost.addView(tab, fullWidthParams())
+        }
+
+        selectTab(activeTab)
+        setContentView(root)
+        root.requestApplyInsets()
+    }
+
+    private fun buildTopBar() {
+        val wide = resources.configuration.screenWidthDp >= 480
+        val topBar = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = if (wide) android.view.Gravity.CENTER_VERTICAL else android.view.Gravity.START
+        }
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        titleBlock.addView(TextView(this).apply {
             text = "PERSONAL AI TABLET ASSISTANT"
-            textSize = 23f
+            textSize = 20f
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(0xFFFFD479.toInt())
             isSingleLine = false
         }, fullWidthParams())
-        root.addView(TextView(this).apply {
+        titleBlock.addView(TextView(this).apply {
             text = "Xiaomi Pad • Hindi voice • Privacy-first"
-            textSize = 14f
+            textSize = 13f
             setTextColor(0xFFCCD2DF.toInt())
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(2), 0, 0)
             isSingleLine = false
         }, fullWidthParams())
+
         shizukuStatusView = TextView(this).apply {
             textSize = 12f
             setTextColor(0xFFFFFFFF.toInt())
@@ -155,53 +220,273 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             isClickable = true
             setOnClickListener { shizukuControl() }
         }
-        root.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
-        refreshShizukuStatus()
-        status = TextView(this).apply {
-            text = "नमस्ते! सुविधा चुनें या हिंदी में आदेश दें।"
-            textSize = 16f
-            setTextColor(-1)
-            setPadding(0, dp(4), 0, dp(12))
-            isSingleLine = false
+        if (wide) {
+            topBar.addView(titleBlock, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) })
+            topBar.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        } else {
+            topBar.addView(titleBlock, fullWidthParams(bottomMarginDp = 8))
+            topBar.addView(shizukuStatusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        root.addView(status, fullWidthParams())
-        section("VOICE & DEVICE")
-        button("🎙 हिंदी में बोलकर आदेश दें") { listen() }
-        button("Accessibility अनुमति सेट करें") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        button("Home / Back / Notifications / Quick Settings") { chooseGlobal() }
-        button("Installed apps खोलें / Manage करें") { showApps() }
-        button("🛠 Stuck App Recovery — Force Stop / Uninstall") { stuckAppRecovery() }
-        button("Home Screen पर app shortcut pin करें") { pinShortcut() }
-        section("STORAGE & CLEANUP")
-        button("📁 File Manager — folders / downloads / documents") { openFileManager() }
-        button("🖼 Photos Manager — Select All / Deselect All / Bulk Delete") { managePhotos() }
-        button("📸 Screenshot Manager — thumbnails / list / bulk delete") { manageScreenshots() }
-        button("⚡ Smart Memory Optimizer") { memoryOptimizer() }
-        button("Storage overview") { storageInfo() }
-        button("इस Assistant की temporary cache साफ करें") { clearOwnCache() }
-        button("Duplicate photos scan करें") { scanDuplicates() }
-        button("Unused apps review करें") { unusedApps() }
-        button("Android Storage Settings") { startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
-        section("PRIVATE SPACE")
-        button("🔐 Private Vault खोलें") { showVault() }
-        button("Vault में photo / file जोड़ें") { pickVaultFile() }
-        button("Device PIN / Pattern / Password सेट करें") { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-        section("SYSTEM SETTINGS")
-        button("Wi-Fi settings") { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-        button("Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-        button("App permissions") { startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS)) }
-        button("Developer options") { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-        button("🛡 Developer Control — Shizuku / ADB permission") { shizukuControl() }
-        button("🧰 Shizuku App & System Manager — Force Stop / Disable / Restore") { shizukuAppManager() }
-        button("🚀 Advanced RAM Optimizer — background process cleanup") { advancedMemoryOptimizer() }
-        root.addView(TextView(this).apply {
-            text = "\nAndroid दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
+        root.addView(topBar, fullWidthParams(bottomMarginDp = 10))
+        refreshShizukuStatus()
+    }
+
+    private fun buildNavStrip() {
+        tabButtons.clear()
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedBg(0xFF171E2C.toInt(), 12, 0xFF28344B.toInt(), 1)
+        }
+        val labels = listOf("Assistant", "Cleanup", "Vault", "System")
+        labels.forEachIndexed { index, label ->
+            val btn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                isSingleLine = false
+                textSize = 13f
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6), dp(9), dp(6), dp(9))
+                setOnClickListener { selectTab(index) }
+            }
+            tabButtons.add(btn)
+            nav.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index < labels.lastIndex) rightMargin = dp(4)
+            })
+        }
+        root.addView(nav, fullWidthParams(bottomMarginDp = 4))
+    }
+
+    private fun selectTab(index: Int) {
+        activeTab = index.coerceIn(0, tabContainers.lastIndex)
+        tabButtons.forEachIndexed { i, btn ->
+            val active = i == activeTab
+            btn.background = if (active) roundedBg(0xFF28426E.toInt(), 9, 0xFFFFD479.toInt(), 1) else roundedBg(0x00000000, 9)
+            btn.setTextColor(if (active) 0xFFFFD479.toInt() else 0xFFCCD2DF.toInt())
+            btn.setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+        tabContainers.forEachIndexed { i, container ->
+            container.visibility = if (i == activeTab) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        if (::contentScroll.isInitialized) contentScroll.scrollTo(0, 0)
+    }
+
+    private fun appendActionLog(entry: String) {
+        val clean = entry.trim()
+        if (clean.isEmpty()) return
+        if (actionLogEntries.lastOrNull() == clean) return
+        actionLogEntries.add(clean)
+        while (actionLogEntries.size > 25) actionLogEntries.removeAt(0)
+        if (::actionLogView.isInitialized) {
+            actionLogView.text = actionLogEntries.joinToString("\n") { "• $it" }
+            if (::logScroll.isInitialized) {
+                logScroll.post { logScroll.fullScroll(android.view.View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    private fun buildAssistantTab(): LinearLayout {
+        val tab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+        }
+
+        // Scrollable Assistant Response / Action Log card at the top
+        val logCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBg(0xFF161D2B.toInt(), 14, 0xFF2B3850.toInt(), 1)
+        }
+        logCard.addView(TextView(this).apply {
+            text = "ASSISTANT RESPONSE & ACTION LOG"
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(0xFFFFD479.toInt())
+            isSingleLine = false
+        }, fullWidthParams(bottomMarginDp = 4))
+
+        actionLogView = TextView(this).apply {
             textSize = 12f
             setTextColor(0xFFB8C0CE.toInt())
             isSingleLine = false
+        }
+        status = TextView(this).apply {
+            textSize = 16f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, dp(2), 0, dp(8))
+            isSingleLine = false
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    appendActionLog(s?.toString().orEmpty())
+                }
+            })
+        }
+        status.text = "नमस्ते! सुविधा चुनें या हिंदी में आदेश दें।"
+        logCard.addView(status, fullWidthParams())
+
+        logCard.addView(android.view.View(this).apply {
+            setBackgroundColor(0xFF263248.toInt())
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply { bottomMargin = dp(8) })
+
+        logScroll = ScrollView(this).apply {
+            isNestedScrollingEnabled = true
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
+        }
+        logScroll.addView(actionLogView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        logCard.addView(logScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(96)))
+        tab.addView(logCard, fullWidthParams(bottomMarginDp = 12))
+
+        // Prominent Voice Command hero button
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = roundedBg(0xFF1D3B6B.toInt(), 16, 0xFF5A8DEE.toInt(), 1)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { listen() }
+        }
+        hero.addView(TextView(this).apply {
+            text = "🎙 हिंदी में बोलकर आदेश दें"
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(0xFFFFFFFF.toInt())
+            isSingleLine = false
         }, fullWidthParams())
-        setContentView(scroll)
-        scroll.requestApplyInsets()
+        hero.addView(TextView(this).apply {
+            text = "Voice command hero • Speak YouTube, Home, Back, Notifications, Storage, Vault, or Duplicate scan"
+            textSize = 13f
+            setTextColor(0xFFD6E2F5.toInt())
+            setPadding(0, dp(4), 0, 0)
+            isSingleLine = false
+        }, fullWidthParams())
+        tab.addView(hero, fullWidthParams(bottomMarginDp = 14))
+
+        // Quick action chips (6 chips)
+        sectionIn(tab, "QUICK ACTIONS")
+        addChipGrid(
+            tab,
+            listOf(
+                "🏠 Home" to { global("home") },
+                "◀ Back" to { global("back") },
+                "🔔 Notifications" to { global("notifications") },
+                "⚙ Quick Settings" to { global("quick_settings") },
+                "📱 Open Apps" to { showApps() },
+                "⚡ RAM Check" to { memoryOptimizer() }
+            )
+        )
+
+        // Device & App controls card grid
+        sectionIn(tab, "DEVICE & APP CONTROLS")
+        addCardGrid(
+            tab,
+            listOf(
+                CardAction("Device Controls", "Home, Back, Notifications & Quick Settings chooser") { chooseGlobal() },
+                CardAction("Installed Apps", "Launch installed apps or open App Info / Uninstall") { showApps() },
+                CardAction("Stuck App Recovery", "Recover unresponsive apps via Force Stop or Uninstall") { stuckAppRecovery() },
+                CardAction("Pin App Shortcut", "Pin any launcher app shortcut to the Home Screen") { pinShortcut() }
+            )
+        )
+        return tab
+    }
+
+    private fun buildCleanupTab(): LinearLayout {
+        val tab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+        }
+        sectionIn(tab, "STORAGE, MEDIA & CLEANUP")
+        addCardGrid(
+            tab,
+            listOf(
+                CardAction("📁 File Manager", "Browse folders, downloads, and documents") { openFileManager() },
+                CardAction("🖼 Photos Manager", "Select All, Deselect All & Android-confirmed bulk delete") { managePhotos() },
+                CardAction("📸 Screenshot Manager", "Thumbnails, list/grid view & bulk delete") { manageScreenshots() },
+                CardAction("🔍 Duplicate Photos Scan", "Scan and group exact SHA-256 duplicate photos") { scanDuplicates() },
+                CardAction("⚡ Smart Memory Optimizer", "Inspect RAM usage & clean Assistant cache") { memoryOptimizer() },
+                CardAction("💾 Storage Overview", "View internal storage total, free space & cache") { storageInfo() },
+                CardAction("🧹 Clear Assistant Cache", "Delete this Assistant's temporary cache files") { clearOwnCache() },
+                CardAction("📦 Unused Apps Review", "Review launcher apps unused for 30+ days") { unusedApps() },
+                CardAction("⚙ Android Storage Settings", "Open Android's built-in storage manager") {
+                    startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                }
+            )
+        )
+        return tab
+    }
+
+    private fun buildVaultTab(): LinearLayout {
+        val tab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+        }
+        sectionIn(tab, "PRIVATE VAULT")
+        addCardGrid(
+            tab,
+            listOf(
+                CardAction("🔐 Open Private Vault", "Decrypt & export vault files after device verification") { showVault() },
+                CardAction("➕ Add Photo / File to Vault", "Pick any document or photo to encrypt with AES-GCM") { pickVaultFile() },
+                CardAction("🔑 Device Lock Settings", "Configure PIN, Pattern, or Password in Android Settings") {
+                    startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                }
+            )
+        )
+        tab.addView(TextView(this).apply {
+            text = "Private Vault files are encrypted locally using AndroidKeyStore AES-GCM and require BiometricPrompt / device lock authentication before export."
+            textSize = 12f
+            setTextColor(0xFFB8C0CE.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBg(0xFF161D2B.toInt(), 12, 0xFF28344B.toInt(), 1)
+            isSingleLine = false
+        }, fullWidthParams(bottomMarginDp = 10))
+        return tab
+    }
+
+    private fun buildSystemTab(): LinearLayout {
+        val tab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+        }
+        sectionIn(tab, "SHIZUKU, ACCESSIBILITY & SYSTEM SETTINGS")
+        addCardGrid(
+            tab,
+            listOf(
+                CardAction("🛡 Developer Control — Shizuku", "Check Shizuku status, open app, or grant ADB permission") { shizukuControl() },
+                CardAction("🧰 Shizuku App & System Manager", "Force Stop, Disable, Restore, or Uninstall for user 0") { shizukuAppManager() },
+                CardAction("🚀 Advanced RAM Optimizer", "Background process cleanup via Shizuku UserService") { advancedMemoryOptimizer() },
+                CardAction("♿ Accessibility Permission", "Enable local Home / Back / Notifications actions") {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                },
+                CardAction("📶 Wi-Fi Settings", "Open Android Wi-Fi settings") {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                },
+                CardAction("🔵 Bluetooth Settings", "Open Android Bluetooth settings") {
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                },
+                CardAction("🔐 App Permissions", "Manage app permissions in Android Settings") {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS))
+                },
+                CardAction("🛠 Developer Options", "USB / Wireless debugging & running services") {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                }
+            )
+        )
+        tab.addView(TextView(this).apply {
+            text = "Android दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
+            textSize = 12f
+            setTextColor(0xFFB8C0CE.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBg(0xFF161D2B.toInt(), 12, 0xFF28344B.toInt(), 1)
+            isSingleLine = false
+        }, fullWidthParams(bottomMarginDp = 10))
+        return tab
     }
 
     private fun refreshShizukuStatus() {
@@ -412,29 +697,100 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .show()
     }
 
-    private fun section(s: String) {
-        root.addView(TextView(this).apply {
+    private fun sectionIn(container: LinearLayout, s: String) {
+        container.addView(TextView(this).apply {
             text = s
-            textSize = 13f
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(0xFFFFD479.toInt())
-            setPadding(0, dp(14), 0, dp(6))
+            setPadding(0, dp(8), 0, dp(6))
             isSingleLine = false
         }, fullWidthParams())
     }
 
-    private fun button(s: String, f: () -> Unit) {
-        root.addView(Button(this).apply {
-            text = s
-            isAllCaps = false
-            isSingleLine = false
-            textSize = 15f
-            gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setTextColor(-1)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF293448.toInt())
-            setOnClickListener { f() }
-        }, fullWidthParams(bottomMarginDp = 6))
+    private fun addChipGrid(container: LinearLayout, chips: List<Pair<String, () -> Unit>>) {
+        val cols = if (isTabletWidth()) 3 else 2
+        chips.chunked(cols).forEach { rowItems ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+            }
+            for (i in 0 until cols) {
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i < cols - 1) rightMargin = dp(8)
+                }
+                if (i < rowItems.size) {
+                    val (label, action) = rowItems[i]
+                    row.addView(Button(this).apply {
+                        text = label
+                        isAllCaps = false
+                        isSingleLine = false
+                        textSize = 13f
+                        minWidth = 0
+                        minimumWidth = 0
+                        minHeight = 0
+                        minimumHeight = 0
+                        setTextColor(0xFFFFFFFF.toInt())
+                        setPadding(dp(10), dp(9), dp(10), dp(9))
+                        background = roundedBg(0xFF202B3D.toInt(), 20, 0xFF334463.toInt(), 1)
+                        setOnClickListener { action() }
+                    }, lp)
+                } else {
+                    row.addView(Space(this), lp)
+                }
+            }
+            container.addView(row, fullWidthParams(bottomMarginDp = 8))
+        }
     }
+
+    private fun addCardGrid(container: LinearLayout, items: List<CardAction>) {
+        val cols = if (isTabletWidth()) 2 else 1
+        items.chunked(cols).forEach { rowItems ->
+            if (cols == 1) {
+                container.addView(buildActionCard(rowItems[0]), fullWidthParams(bottomMarginDp = 10))
+            } else {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    isBaselineAligned = false
+                }
+                for (i in 0 until cols) {
+                    val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (i < cols - 1) rightMargin = dp(10)
+                    }
+                    if (i < rowItems.size) {
+                        row.addView(buildActionCard(rowItems[i]), lp)
+                    } else {
+                        row.addView(Space(this), lp)
+                    }
+                }
+                container.addView(row, fullWidthParams(bottomMarginDp = 10))
+            }
+        }
+    }
+
+    private fun buildActionCard(item: CardAction): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBg(0xFF1A2233.toInt(), 14, 0xFF2C3A54.toInt(), 1)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { item.onClick() }
+            addView(TextView(this@MainActivity).apply {
+                text = item.title
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(0xFFFFFFFF.toInt())
+                isSingleLine = false
+            }, fullWidthParams())
+            addView(TextView(this@MainActivity).apply {
+                text = item.subtitle
+                textSize = 12f
+                setTextColor(0xFFB8C0CE.toInt())
+                setPadding(0, dp(4), 0, 0)
+                isSingleLine = false
+            }, fullWidthParams())
+        }
     private fun say(s: String) { status.text=s; if (::tts.isInitialized) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "status") }
 
     private fun listen() {
@@ -1160,6 +1516,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         shizukuBinding = false
         pendingShizukuCommands.clear()
         pendingDeleteUris.clear()
+        actionLogEntries.clear()
+        tabButtons.clear()
+        tabContainers.clear()
         afterImagePermission = null
         authCancellationSignal?.cancel()
         authCancellationSignal = null
