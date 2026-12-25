@@ -33,6 +33,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var exportName: String = "private_file"
     private var pendingDeleteUris: ArrayList<Uri> = arrayListOf()
     private data class PhotoRow(val uri: Uri, val label: String)
+    private data class ScreenshotRow(val uri: Uri, val label: String)
+    private var afterImagePermission: (() -> Unit)? = null
     private val vault by lazy { File(filesDir, "vault").apply { mkdirs() } }
     private val keyAlias = "personal_tablet_vault"
 
@@ -51,10 +53,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         button("Accessibility अनुमति सेट करें") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         button("Home / Back / Notifications / Quick Settings") { chooseGlobal() }
         button("Installed apps खोलें / Manage करें") { showApps() }
+        button("🛠 Stuck App Recovery — Force Stop / Uninstall") { stuckAppRecovery() }
         button("Home Screen पर app shortcut pin करें") { pinShortcut() }
         section("STORAGE & CLEANUP")
         button("📁 File Manager — folders / downloads / documents") { openFileManager() }
         button("🖼 Photos Manager — Select All / Deselect All / Bulk Delete") { managePhotos() }
+        button("📸 Screenshot Manager — thumbnails / list / bulk delete") { manageScreenshots() }
+        button("⚡ Smart Memory Optimizer") { memoryOptimizer() }
         button("Storage overview") { storageInfo() }
         button("इस Assistant की temporary cache साफ करें") { clearOwnCache() }
         button("Duplicate photos scan करें") { scanDuplicates() }
@@ -237,6 +242,145 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }.show()
     }
 
+    private fun memoryOptimizer() {
+        val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi=android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        val total=mi.totalMem
+        val available=mi.availMem
+        val used=(total-available).coerceAtLeast(0L)
+        val msg="RAM total: "+bytes(total)+"\\nAvailable now: "+bytes(available)+"\\nIn use (approx.): "+bytes(used)+"\\n\\nAndroid खुद background processes manage करता है। यह ऐप दूसरे apps के processes जबरन बंद नहीं कर सकती।"
+        AlertDialog.Builder(this).setTitle("Smart Memory Optimizer").setMessage(msg)
+            .setPositiveButton("Clear Assistant cache"){_,_->clearOwnCache()}
+            .setNeutralButton("Running services"){_,_->startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))}
+            .setNegativeButton("System app management"){_,_->startActivity(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))}
+            .show()
+    }
+
+    private fun stuckAppRecovery() {
+        val apps=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
+            .distinctBy{it.activityInfo.packageName}.filter{it.activityInfo.packageName!=packageName}
+            .sortedBy{it.loadLabel(packageManager).toString()}
+        if(apps.isEmpty()){say("कोई user app नहीं मिली।");return}
+        AlertDialog.Builder(this).setTitle("Select stuck app").setItems(apps.map{it.loadLabel(packageManager).toString()}.toTypedArray()){_,i->
+            val pkg=apps[i].activityInfo.packageName
+            val label=apps[i].loadLabel(packageManager).toString()
+            val actions=arrayOf("Open app","App info / Force Stop","Uninstall (Android confirmation)")
+            AlertDialog.Builder(this).setTitle(label).setItems(actions){_,choice->
+                when(choice){
+                    0 -> { val launch=packageManager.getLaunchIntentForPackage(pkg); if(launch!=null)startActivity(launch) else say("इस app को launch नहीं किया जा सकता।") }
+                    1 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+pkg)))
+                    2 -> {
+                        AlertDialog.Builder(this).setTitle("Uninstall "+label+"?")
+                            .setMessage("Android system confirmation खुलेगा। System/preinstalled apps uninstall नहीं हो सकतीं।")
+                            .setPositiveButton("Continue"){_,_->try{startActivity(Intent(Intent.ACTION_DELETE,Uri.parse("package:"+pkg)))}catch(e:Exception){say("Uninstall screen नहीं खुली: "+e.localizedMessage)}}
+                            .setNegativeButton("Cancel",null).show()
+                    }
+                }
+            }.show()
+        }.setNegativeButton("Close",null).show()
+    }
+
+    private fun manageScreenshots() {
+        val permission=if(android.os.Build.VERSION.SDK_INT>=33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        if(checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            afterImagePermission={manageScreenshots()}
+            requestPermissions(arrayOf(permission),34)
+            return
+        }
+        say("Screenshots खोजे जा रहे हैं…")
+        Thread {
+            val rows=arrayListOf<ScreenshotRow>()
+            try {
+                val base=MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                val projection=mutableListOf(MediaStore.Images.Media._ID,MediaStore.Images.Media.DISPLAY_NAME,MediaStore.Images.Media.SIZE)
+                val selection:String?
+                val args:Array<String>?
+                if(android.os.Build.VERSION.SDK_INT>=29){
+                    projection.add(MediaStore.Images.Media.RELATIVE_PATH)
+                    selection=MediaStore.Images.Media.RELATIVE_PATH+" LIKE ?"
+                    args=arrayOf("%Screenshots%")
+                }else{
+                    selection=MediaStore.Images.Media.DISPLAY_NAME+" LIKE ?"
+                    args=arrayOf("%Screenshot%")
+                }
+                contentResolver.query(base,projection.toTypedArray(),selection,args,MediaStore.Images.Media.DATE_ADDED+" DESC")?.use{cur->
+                    val idc=cur.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val nc=cur.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val zc=cur.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                    while(cur.moveToNext()){
+                        val id=cur.getLong(idc); val name=cur.getString(nc)?:"Screenshot"
+                        rows.add(ScreenshotRow(Uri.withAppendedPath(base,id.toString()),name+" • "+bytes(cur.getLong(zc))))
+                    }
+                }
+                runOnUiThread{showScreenshotSelection(rows)}
+            }catch(e:Exception){runOnUiThread{say("Screenshot scan error: "+e.localizedMessage)}}
+        }.start()
+    }
+
+    private fun showScreenshotSelection(rows:ArrayList<ScreenshotRow>) {
+        if(rows.isEmpty()){say("Screenshot folder में कोई image नहीं मिली।");return}
+        val selected=mutableSetOf<Int>()
+        val panel=LinearLayout(this).apply{orientation=1;setPadding(12,8,12,0)}
+        val controls=LinearLayout(this).apply{orientation=0}
+        val select=Button(this).apply{text="Select All";isAllCaps=false}
+        val deselect=Button(this).apply{text="Deselect All";isAllCaps=false}
+        val mode=Button(this).apply{text="Grid View";isAllCaps=false}
+        controls.addView(select,LinearLayout.LayoutParams(0,-2,1f))
+        controls.addView(deselect,LinearLayout.LayoutParams(0,-2,1f))
+        controls.addView(mode,LinearLayout.LayoutParams(0,-2,1f))
+        panel.addView(controls)
+        val count=TextView(this).apply{text="0 selected / "+rows.size;setPadding(8,8,8,8)}
+        panel.addView(count)
+        val list=ListView(this).apply{choiceMode=ListView.CHOICE_MODE_MULTIPLE}
+        val grid=GridView(this).apply{numColumns=3;choiceMode=GridView.CHOICE_MODE_MULTIPLE;horizontalSpacing=8;verticalSpacing=8}
+        fun thumb(uri:Uri):android.graphics.drawable.Drawable? {
+            return try {
+                if(android.os.Build.VERSION.SDK_INT>=29) android.graphics.drawable.BitmapDrawable(resources,contentResolver.loadThumbnail(uri,android.util.Size(180,180),null))
+                else null
+            }catch(_:Exception){null}
+        }
+        val adapter=object:android.widget.BaseAdapter(){
+            override fun getCount()=rows.size
+            override fun getItem(position:Int)=rows[position]
+            override fun getItemId(position:Int)=position.toLong()
+            override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+                val vertical=parent is GridView
+                val box=LinearLayout(this@MainActivity).apply{orientation=if(vertical)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(8,8,8,8)}
+                val image=ImageView(this@MainActivity).apply{layoutParams=LinearLayout.LayoutParams(if(vertical) -1 else (76*resources.displayMetrics.density).toInt(),(76*resources.displayMetrics.density).toInt());scaleType=ImageView.ScaleType.CENTER_CROP;setImageDrawable(thumb(rows[position].uri)?:getDrawable(android.R.drawable.ic_menu_camera))}
+                val text=TextView(this@MainActivity).apply{text=rows[position].label;setTextColor(0xFFFFFFFF.toInt());textSize=if(vertical)11f else 13f;setPadding(8,4,8,4)}
+                val check=CheckBox(this@MainActivity).apply{isClickable=false;isChecked=selected.contains(position)}
+                box.addView(image)
+                box.addView(text,LinearLayout.LayoutParams(0,-2,1f))
+                box.addView(check)
+                box.setBackgroundColor(if(selected.contains(position))0xFF34445B.toInt() else 0xFF171D28.toInt())
+                return box
+            }
+        }
+        list.adapter=adapter;grid.adapter=adapter
+        list.setOnItemClickListener{_,_,position,_->if(!selected.add(position))selected.remove(position);count.text=selected.size.toString()+" selected / "+rows.size;adapter.notifyDataSetChanged()}
+        grid.setOnItemClickListener{_,_,position,_->if(!selected.add(position))selected.remove(position);count.text=selected.size.toString()+" selected / "+rows.size;adapter.notifyDataSetChanged()}
+        panel.addView(list,LinearLayout.LayoutParams(-1,(440*resources.displayMetrics.density).toInt()))
+        panel.addView(grid,LinearLayout.LayoutParams(-1,(440*resources.displayMetrics.density).toInt()))
+        grid.visibility=android.view.View.GONE
+        select.setOnClickListener{selected.clear();selected.addAll(rows.indices);count.text=selected.size.toString()+" selected / "+rows.size;adapter.notifyDataSetChanged()}
+        deselect.setOnClickListener{selected.clear();count.text="0 selected / "+rows.size;adapter.notifyDataSetChanged()}
+        mode.setOnClickListener{val showGrid=grid.visibility!=android.view.View.VISIBLE;grid.visibility=if(showGrid)android.view.View.VISIBLE else android.view.View.GONE;list.visibility=if(showGrid)android.view.View.GONE else android.view.View.VISIBLE;mode.text=if(showGrid)"List View" else "Grid View"}
+        AlertDialog.Builder(this).setTitle("Screenshot Manager").setView(panel)
+            .setPositiveButton("Delete selected",null).setNegativeButton("Close",null).create().also{dialog->
+                dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                    val chosen=selected.map{rows[it].uri}
+                    if(chosen.isEmpty()){say("पहले screenshots select करें।");return@setOnClickListener}
+                    AlertDialog.Builder(this).setTitle("Confirm screenshot deletion")
+                        .setMessage(chosen.size.toString()+" screenshots delete करने की अनुमति Android से माँगी जाएगी।")
+                        .setPositiveButton("Continue"){_,_->requestPhotoDelete(chosen)}
+                        .setNegativeButton("Cancel",null).show()
+                    dialog.dismiss()
+                }}
+                dialog.show()
+            }
+    }
+
     private fun storageInfo() {
         val s=android.os.StatFs(Environment.getDataDirectory().path)
         val total=s.blockCountLong*s.blockSizeLong
@@ -364,7 +508,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
         return kg.generateKey()
     }
-    override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if((req==33 || req==32) && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33 || req==32)say("Photos permission नहीं मिली।")}
+    override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if(req==34){val action=afterImagePermission;afterImagePermission=null;if(grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)action?.invoke() else say("Screenshots access permission नहीं मिली।")}else if((req==33 || req==32) && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33 || req==32)say("Photos permission नहीं मिली।")}
     override fun onInit(code:Int){if(code==TextToSpeech.SUCCESS)tts.language=Locale("hi","IN")}
     override fun onDestroy(){speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
 }
