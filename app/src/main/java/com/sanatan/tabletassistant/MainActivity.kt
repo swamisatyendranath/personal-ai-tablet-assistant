@@ -21,6 +21,7 @@ import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var root: LinearLayout
@@ -37,10 +38,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var afterImagePermission: (() -> Unit)? = null
     private val vault by lazy { File(filesDir, "vault").apply { mkdirs() } }
     private val keyAlias = "personal_tablet_vault"
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == 200) {
+            if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+                say(if (uid == 2000) "Shizuku अनुमति मिल गई। ADB shell access सक्रिय है।" else "Shizuku अनुमति मिल गई। UID: $uid")
+            } else say("Shizuku अनुमति नहीं मिली। जरूरत पड़ने पर दोबारा अनुमति दे सकते हैं।")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         val scroll = ScrollView(this)
         root = LinearLayout(this).apply { orientation = 1; setPadding(28, 32, 28, 40); setBackgroundColor(0xFF10131B.toInt()) }
         scroll.addView(root)
@@ -74,11 +84,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         button("Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         button("App permissions") { startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS)) }
         button("Developer options") { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+        button("🛡 Developer Control — Shizuku / ADB permission") { shizukuControl() }
         root.addView(TextView(this).apply {
             text = "\nAndroid दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
             textSize = 12f; setTextColor(0xFFB8C0CE.toInt())
         })
         setContentView(scroll)
+    }
+
+    private fun shizukuControl() {
+        val connected = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!connected) {
+            AlertDialog.Builder(this).setTitle("Developer Control")
+                .setMessage("Shizuku service अभी उपलब्ध नहीं है। Shizuku app खोलकर Start करें और फिर यहाँ लौटें।")
+                .setPositiveButton("Open Shizuku") { _, _ ->
+                    val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                    if (launch != null) startActivity(launch) else say("Shizuku app नहीं मिली।")
+                }.setNegativeButton("Close", null).show()
+            return
+        }
+        val granted = runCatching { Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+        val uid = if (granted) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
+        val statusText = if (granted) "Connected • Permission granted • UID: $uid" else "Connected • Permission not granted yet"
+        AlertDialog.Builder(this).setTitle("Developer Control — Shizuku")
+            .setMessage(statusText + "\n\nयह ADB-level access है, Root नहीं। Android/HyperOS की सुरक्षा सीमाएँ फिर भी लागू रहेंगी।")
+            .setPositiveButton(if (granted) "Refresh status" else "Grant permission") { _, _ ->
+                if (!granted) {
+                    runCatching { Shizuku.requestPermission(200) }
+                        .onFailure { say("Permission request error: " + it.localizedMessage) }
+                } else say("Shizuku connected. UID: $uid")
+            }.setNeutralButton("Open Shizuku") { _, _ ->
+                packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { startActivity(it) }
+            }.setNegativeButton("Close", null).show()
     }
 
     private fun section(s: String) { root.addView(TextView(this).apply { text=s; textSize=13f; setTextColor(0xFFFFD479.toInt()); setPadding(0,20,0,8) }) }
@@ -510,5 +547,5 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
     override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if(req==34){val action=afterImagePermission;afterImagePermission=null;if(grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)action?.invoke() else say("Screenshots access permission नहीं मिली।")}else if((req==33 || req==32) && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33 || req==32)say("Photos permission नहीं मिली।")}
     override fun onInit(code:Int){if(code==TextToSpeech.SUCCESS)tts.language=Locale("hi","IN")}
-    override fun onDestroy(){speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
+    override fun onDestroy(){Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
 }
