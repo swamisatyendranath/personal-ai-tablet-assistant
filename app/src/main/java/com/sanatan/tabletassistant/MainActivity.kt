@@ -85,6 +85,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         button("App permissions") { startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS)) }
         button("Developer options") { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
         button("🛡 Developer Control — Shizuku / ADB permission") { shizukuControl() }
+        button("🧰 Shizuku App & System Manager — Force Stop / Disable / Restore") { shizukuAppManager() }
+        button("🚀 Advanced RAM Optimizer — background process cleanup") { advancedMemoryOptimizer() }
         root.addView(TextView(this).apply {
             text = "\nAndroid दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
             textSize = 12f; setTextColor(0xFFB8C0CE.toInt())
@@ -116,6 +118,113 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }.setNeutralButton("Open Shizuku") { _, _ ->
                 packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { startActivity(it) }
             }.setNegativeButton("Close", null).show()
+    }
+
+
+    private fun shizukuReady(): Boolean {
+        val connected = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val granted = connected && runCatching { Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+        if (!connected) say("पहले Shizuku app में service Start करें।")
+        else if (!granted) say("पहले Developer Control में Shizuku permission दें।")
+        return connected && granted
+    }
+
+    private fun runShizuku(command: String, done: (Int, String) -> Unit) {
+        if (!shizukuReady()) return
+        say("Shizuku command चल रही है…")
+        Thread {
+            var code = -1
+            var output = ""
+            try {
+                val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+                val stdout = process.inputStream.bufferedReader().use { it.readText() }
+                val stderr = process.errorStream.bufferedReader().use { it.readText() }
+                code = process.waitFor()
+                output = (stdout + "\n" + stderr).trim().take(3500)
+            } catch (e: Exception) {
+                output = e.localizedMessage ?: e.javaClass.simpleName
+            }
+            runOnUiThread { done(code, output) }
+        }.start()
+    }
+
+    private fun safePackage(pkg: String): Boolean =
+        pkg.matches(Regex("[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_]+)+"))
+
+    private fun shizukuAppManager() {
+        if (!shizukuReady()) return
+        val apps = packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+            .filter { it.packageName != packageName }
+            .sortedWith(compareBy<android.content.pm.ApplicationInfo>({ (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 }, { packageManager.getApplicationLabel(it).toString().lowercase(Locale.ROOT) }))
+        if (apps.isEmpty()) { say("कोई app सूची उपलब्ध नहीं है।"); return }
+        val labels = apps.map {
+            val system = (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            packageManager.getApplicationLabel(it).toString() + if (system) "  • System" else "  • User"
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Apps & system packages (" + apps.size + ")")
+            .setItems(labels) { _, index ->
+                val app = apps[index]
+                val pkg = app.packageName
+                val label = packageManager.getApplicationLabel(app).toString()
+                val system = (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                val actions = if (system) arrayOf("Force Stop (Shizuku)", "App info / system controls")
+                    else arrayOf("Open app", "Force Stop (Shizuku)", "Disable for this user", "Enable / Restore", "Uninstall for this user", "App info")
+                AlertDialog.Builder(this).setTitle(label).setItems(actions) { _, choice ->
+                    when {
+                        system && choice == 0 -> confirmShizukuAction("Force Stop $label?") {
+                            runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
+                        }
+                        system && choice == 1 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+                        !system && choice == 0 -> packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } ?: say("App launch नहीं हो सकी।")
+                        !system && choice == 1 -> confirmShizukuAction("Force Stop $label?") {
+                            runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
+                        }
+                        !system && choice == 2 -> confirmShizukuAction("Disable $label? App इस user के लिए बंद हो जाएगी।") {
+                            runShizuku("pm disable-user --user 0 $pkg") { code, out -> showShizukuResult("Disable app", code, out) }
+                        }
+                        !system && choice == 3 -> confirmShizukuAction("Enable / restore $label?") {
+                            runShizuku("pm enable --user 0 $pkg") { code, out -> showShizukuResult("Enable app", code, out) }
+                        }
+                        !system && choice == 4 -> confirmShizukuAction("Uninstall $label for Android user 0? App data may be removed. This does not delete the APK from the system partition.") {
+                            runShizuku("pm uninstall --user 0 $pkg") { code, out -> showShizukuResult("Uninstall app", code, out) }
+                        }
+                        !system && choice == 5 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+                    }
+                }.show()
+            }.setNegativeButton("Close", null).show()
+    }
+
+    private fun confirmShizukuAction(message: String, action: () -> Unit) {
+        AlertDialog.Builder(this).setTitle("Confirm device action").setMessage(message + "\n\nयह Shizuku / ADB shell से चलेगा।")
+            .setPositiveButton("Continue") { _, _ -> action() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showShizukuResult(title: String, code: Int, output: String) {
+        val success = code == 0
+        val detail = if (output.isBlank()) if (success) "Command completed." else "Command failed (exit $code)." else output
+        AlertDialog.Builder(this).setTitle(title + if (success) " • Done" else " • Check result")
+            .setMessage(detail + "\n\nExit code: $code")
+            .setPositiveButton("OK", null).show()
+        status.text = title + if (success) " पूरा हुआ।" else " का परिणाम जाँचें।"
+    }
+
+    private fun advancedMemoryOptimizer() {
+        val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        val text = "RAM total: " + bytes(mi.totalMem) + "\nAvailable: " + bytes(mi.availMem) +
+            "\nIn use (approx.): " + bytes((mi.totalMem - mi.availMem).coerceAtLeast(0L)) +
+            "\n\nAndroid स्वयं memory manage करता है। Background processes cleanup से unsaved काम बंद हो सकता है।"
+        AlertDialog.Builder(this).setTitle("Advanced RAM Optimizer").setMessage(text)
+            .setPositiveButton("Clean background processes") { _, _ ->
+                confirmShizukuAction("Android background processes को बंद करने की कोशिश करे? Unsaved work प्रभावित हो सकता है।") {
+                    runShizuku("am kill-all") { code, out -> showShizukuResult("Background cleanup", code, out) }
+                }
+            }
+            .setNeutralButton("Refresh RAM") { _, _ -> advancedMemoryOptimizer() }
+            .setNegativeButton("Running services") { _, _ -> startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            .show()
     }
 
     private fun section(s: String) { root.addView(TextView(this).apply { text=s; textSize=13f; setTextColor(0xFFFFD479.toInt()); setPadding(0,20,0,8) }) }
