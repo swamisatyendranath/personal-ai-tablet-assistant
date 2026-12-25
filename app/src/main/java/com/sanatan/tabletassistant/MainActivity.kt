@@ -276,7 +276,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
         return kg.generateKey()
     }
-    override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if(req==33 && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33)say("Photos permission नहीं मिली।")}
+    override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if((req==33 || req==32) && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33 || req==32)say("Photos permission नहीं मिली।")}
     override fun onInit(code:Int){if(code==TextToSpeech.SUCCESS)tts.language=Locale("hi","IN")}
     override fun onDestroy(){speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
 }
