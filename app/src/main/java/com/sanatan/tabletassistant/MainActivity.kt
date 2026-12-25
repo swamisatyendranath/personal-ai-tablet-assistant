@@ -249,7 +249,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val total=mi.totalMem
         val available=mi.availMem
         val used=(total-available).coerceAtLeast(0L)
-        val msg="RAM total: "+bytes(total)+"\\nAvailable now: "+bytes(available)+"\\nIn use (approx.): "+bytes(used)+"\\n\\nAndroid खुद background processes manage करता है। यह ऐप दूसरे apps के processes जबरन बंद नहीं कर सकती।"
+        val msg="RAM total: "+bytes(total)+"\nAvailable now: "+bytes(available)+"\nIn use (approx.): "+bytes(used)+"\n\nAndroid खुद background processes manage करता है। यह ऐप दूसरे apps के processes जबरन बंद नहीं कर सकती।"
         AlertDialog.Builder(this).setTitle("Smart Memory Optimizer").setMessage(msg)
             .setPositiveButton("Clear Assistant cache"){_,_->clearOwnCache()}
             .setNeutralButton("Running services"){_,_->startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))}
@@ -351,7 +351,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val text=TextView(this@MainActivity).apply{text=rows[position].label;setTextColor(0xFFFFFFFF.toInt());textSize=if(vertical)11f else 13f;setPadding(8,4,8,4)}
                 val check=CheckBox(this@MainActivity).apply{isClickable=false;isChecked=selected.contains(position)}
                 box.addView(image)
-                box.addView(text,LinearLayout.LayoutParams(0,-2,1f))
+                box.addView(text,if(vertical) LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f))
                 box.addView(check)
                 box.setBackgroundColor(if(selected.contains(position))0xFF34445B.toInt() else 0xFF171D28.toInt())
                 return box
