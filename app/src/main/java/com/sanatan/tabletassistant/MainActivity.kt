@@ -171,17 +171,14 @@ Android दूसरे apps का private cache चुपचाप साफ �
                 val pkg = app.packageName
                 val label = packageManager.getApplicationLabel(app).toString()
                 val system = (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-                val actions = if (system) arrayOf("Force Stop (Shizuku)", "Enable / Restore (if disabled)", "App info / system controls")
+                val actions = if (system) arrayOf("Enable / Restore (if disabled)", "App info / system controls")
                     else arrayOf("Open app", "Force Stop (Shizuku)", "Disable for this user", "Enable / Restore", "Uninstall for this user", "App info")
                 AlertDialog.Builder(this).setTitle(label).setItems(actions) { _, choice ->
                     when {
-                        system && choice == 0 -> confirmShizukuAction("Force Stop $label?") {
-                            runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
-                        }
-                        system && choice == 1 -> confirmShizukuAction("Enable / restore $label for this user?") {
+                        system && choice == 0 -> confirmShizukuAction("Enable / restore $label for this user?") {
                             runShizuku("pm enable --user 0 $pkg") { code, out -> showShizukuResult("Enable system app", code, out) }
                         }
-                        system && choice == 2 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")) )
+                        system && choice == 1 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
                         !system && choice == 0 -> packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } ?: say("App launch नहीं हो सकी।")
                         !system && choice == 1 -> confirmShizukuAction("Force Stop $label?") {
                             runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
