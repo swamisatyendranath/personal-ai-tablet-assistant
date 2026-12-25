@@ -31,6 +31,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var authAction: (() -> Unit)? = null
     private var exportBytes: ByteArray? = null
     private var exportName: String = "private_file"
+    private var pendingDeleteUris: ArrayList<Uri> = arrayListOf()
+    private data class PhotoRow(val uri: Uri, val label: String)
     private val vault by lazy { File(filesDir, "vault").apply { mkdirs() } }
     private val keyAlias = "personal_tablet_vault"
 
@@ -51,6 +53,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         button("Installed apps खोलें / Manage करें") { showApps() }
         button("Home Screen पर app shortcut pin करें") { pinShortcut() }
         section("STORAGE & CLEANUP")
+        button("📁 File Manager — folders / downloads / documents") { openFileManager() }
+        button("🖼 Photos Manager — Select All / Deselect All / Bulk Delete") { managePhotos() }
         button("Storage overview") { storageInfo() }
         button("इस Assistant की temporary cache साफ करें") { clearOwnCache() }
         button("Duplicate photos scan करें") { scanDuplicates() }
@@ -125,6 +129,88 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val list=packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
         val a=list.firstOrNull{it.loadLabel(packageManager).toString().contains(name,true)}?.activityInfo
         if(a!=null) startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.packageName,a.name)) else say(name+" app नहीं मिला।")
+    }
+
+
+    private fun openFileManager() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            ), 81)
+        } catch (e: Exception) { say("File Manager नहीं खुल पाया: " + e.localizedMessage) }
+    }
+
+    private fun managePhotos() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES), 33); return
+        }
+        if (android.os.Build.VERSION.SDK_INT < 33 && checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE), 32); return
+        }
+        say("Photos की सूची तैयार हो रही है…")
+        Thread {
+            val rows = arrayListOf<PhotoRow>()
+            try {
+                val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                contentResolver.query(base, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE),
+                    null, null, MediaStore.Images.Media.DATE_ADDED + " DESC")?.use { cur ->
+                    val idCol=cur.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val nameCol=cur.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val sizeCol=cur.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                    while(cur.moveToNext()) {
+                        val id=cur.getLong(idCol); val name=cur.getString(nameCol) ?: "Photo"
+                        val size=cur.getLong(sizeCol)
+                        rows.add(PhotoRow(Uri.withAppendedPath(base,id.toString()), name+" • "+bytes(size)))
+                    }
+                }
+                runOnUiThread { showPhotoSelection(rows) }
+            } catch(e: Exception) { runOnUiThread { say("Photos list error: "+e.localizedMessage) } }
+        }.start()
+    }
+
+    private fun showPhotoSelection(rows: ArrayList<PhotoRow>) {
+        if(rows.isEmpty()) { say("कोई photo नहीं मिली।"); return }
+        val wrap=LinearLayout(this).apply { orientation=1; setPadding(18,8,18,0) }
+        val tools=LinearLayout(this).apply { orientation=0 }
+        val list=ListView(this).apply { choiceMode=ListView.CHOICE_MODE_MULTIPLE }
+        val adapter=ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice, rows.map{it.label})
+        list.adapter=adapter
+        val selectAll=Button(this).apply { text="Select All"; isAllCaps=false }
+        val clear=Button(this).apply { text="Deselect All"; isAllCaps=false }
+        tools.addView(selectAll,LinearLayout.LayoutParams(0,-2,1f))
+        tools.addView(clear,LinearLayout.LayoutParams(0,-2,1f))
+        wrap.addView(tools)
+        wrap.addView(TextView(this).apply { text=rows.size.toString()+" photos • चयनित photos ही delete होंगी"; setPadding(8,8,8,8) })
+        wrap.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        val dialog=AlertDialog.Builder(this).setTitle("Photos Manager").setView(wrap)
+            .setPositiveButton("Delete selected",null).setNegativeButton("Close",null).create()
+        selectAll.setOnClickListener { for(i in rows.indices) list.setItemChecked(i,true) }
+        clear.setOnClickListener { for(i in rows.indices) list.setItemChecked(i,false) }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val selected=rows.indices.filter{list.isItemChecked(it)}.map{rows[it].uri}
+                if(selected.isEmpty()) { say("पहले photos select करें।"); return@setOnClickListener }
+                AlertDialog.Builder(this).setTitle("Confirm bulk delete")
+                    .setMessage(selected.size.toString()+" photos delete request Android system को भेजें?")
+                    .setPositiveButton("Continue"){_,_->requestPhotoDelete(selected)}
+                    .setNegativeButton("Cancel",null).show()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun requestPhotoDelete(uris: List<Uri>) {
+        if(android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                pendingDeleteUris=ArrayList(uris)
+                val request=MediaStore.createDeleteRequest(contentResolver,pendingDeleteUris)
+                startIntentSenderForResult(request.intentSender,74,null,0,0,0)
+            } catch(e:Exception) { say("Delete request नहीं खुली: "+e.localizedMessage) }
+        } else {
+            say("इस Android version पर bulk delete के लिए Gallery खोलें और वहाँ selection confirm करें।")
+            openGallery()
+        }
     }
 
     private fun showApps() {
@@ -233,6 +319,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if(req==71 && res==RESULT_OK){pendingUri=data?.data;if(pendingUri!=null)verifyDevice{encryptPickedFile()}}
         if(req==72 && res==RESULT_OK){authAction?.invoke();authAction=null}
         if(req==73 && res==RESULT_OK){try{val out=data?.data; if(out!=null) contentResolver.openOutputStream(out)?.use{stream->stream.write(exportBytes ?: byteArrayOf())}; say("Vault file चुनी गई जगह पर export हो गई।")}catch(e:Exception){say("Export error: "+e.localizedMessage)}finally{exportBytes=null}}
+        if(req==74){pendingDeleteUris.clear(); say(if(res==RESULT_OK) "Android ने selected photos delete कर दीं।" else "Delete cancel हुई।")}
     }
     private fun verifyDevice(done:()->Unit){
         val km=getSystemService(KEYGUARD_SERVICE) as KeyguardManager
