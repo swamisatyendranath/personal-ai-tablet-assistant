@@ -88,7 +88,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         button("🧰 Shizuku App & System Manager — Force Stop / Disable / Restore") { shizukuAppManager() }
         button("🚀 Advanced RAM Optimizer — background process cleanup") { advancedMemoryOptimizer() }
         root.addView(TextView(this).apply {
-            text = "\nAndroid दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
+            text = "
+Android दूसरे apps का private cache चुपचाप साफ करने, बिना पुष्टि uninstall करने या launcher की पूरी home-screen व्यवस्था बदलने नहीं देता। Unused-app सूची के लिए Usage Access चाहिए। Duplicate scan केवल पहचानता है; हटाने से पहले Gallery में review करें।"
             textSize = 12f; setTextColor(0xFFB8C0CE.toInt())
         })
         setContentView(scroll)
@@ -109,7 +110,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val uid = if (granted) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
         val statusText = if (granted) "Connected • Permission granted • UID: $uid" else "Connected • Permission not granted yet"
         AlertDialog.Builder(this).setTitle("Developer Control — Shizuku")
-            .setMessage(statusText + "\n\nयह ADB-level access है, Root नहीं। Android/HyperOS की सुरक्षा सीमाएँ फिर भी लागू रहेंगी।")
+            .setMessage(statusText + "
+
+यह ADB-level access है, Root नहीं। Android/HyperOS की सुरक्षा सीमाएँ फिर भी लागू रहेंगी।")
             .setPositiveButton(if (granted) "Refresh status" else "Grant permission") { _, _ ->
                 if (!granted) {
                     runCatching { Shizuku.requestPermission(200) }
@@ -140,7 +143,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val stdout = process.inputStream.bufferedReader().use { it.readText() }
                 val stderr = process.errorStream.bufferedReader().use { it.readText() }
                 code = process.waitFor()
-                output = (stdout + "\n" + stderr).trim().take(3500)
+                output = (stdout + "
+" + stderr).trim().take(3500)
             } catch (e: Exception) {
                 output = e.localizedMessage ?: e.javaClass.simpleName
             }
@@ -174,7 +178,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         system && choice == 0 -> confirmShizukuAction("Force Stop $label?") {
                             runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
                         }
-                        system && choice == 1 -> confirmShizukuAction("Enable / restore $label for this user?") {\n                            runShizuku("pm enable --user 0 $pkg") { code, out -> showShizukuResult("Enable system app", code, out) }\n                        }\n                        system && choice == 2 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")) )
+                        system && choice == 1 -> confirmShizukuAction("Enable / restore $label for this user?") {
+                            runShizuku("pm enable --user 0 $pkg") { code, out -> showShizukuResult("Enable system app", code, out) }
+                        }
+                        system && choice == 2 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")) )
                         !system && choice == 0 -> packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } ?: say("App launch नहीं हो सकी।")
                         !system && choice == 1 -> confirmShizukuAction("Force Stop $label?") {
                             runShizuku("am force-stop --user 0 $pkg") { code, out -> showShizukuResult("Force Stop", code, out) }
@@ -195,7 +202,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun confirmShizukuAction(message: String, action: () -> Unit) {
-        AlertDialog.Builder(this).setTitle("Confirm device action").setMessage(message + "\n\nयह Shizuku / ADB shell से चलेगा।")
+        AlertDialog.Builder(this).setTitle("Confirm device action").setMessage(message + "
+
+यह Shizuku / ADB shell से चलेगा।")
             .setPositiveButton("Continue") { _, _ -> action() }
             .setNegativeButton("Cancel", null).show()
     }
@@ -204,7 +213,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val success = code == 0
         val detail = if (output.isBlank()) if (success) "Command completed." else "Command failed (exit $code)." else output
         AlertDialog.Builder(this).setTitle(title + if (success) " • Done" else " • Check result")
-            .setMessage(detail + "\n\nExit code: $code")
+            .setMessage(detail + "
+
+Exit code: $code")
             .setPositiveButton("OK", null).show()
         status.text = title + if (success) " पूरा हुआ।" else " का परिणाम जाँचें।"
     }
@@ -213,9 +224,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
         val mi = android.app.ActivityManager.MemoryInfo()
         am.getMemoryInfo(mi)
-        val text = "RAM total: " + bytes(mi.totalMem) + "\nAvailable: " + bytes(mi.availMem) +
-            "\nIn use (approx.): " + bytes((mi.totalMem - mi.availMem).coerceAtLeast(0L)) +
-            "\n\nAndroid स्वयं memory manage करता है। Background processes cleanup से unsaved काम बंद हो सकता है।"
+        val text = "RAM total: " + bytes(mi.totalMem) + "
+Available: " + bytes(mi.availMem) +
+            "
+In use (approx.): " + bytes((mi.totalMem - mi.availMem).coerceAtLeast(0L)) +
+            "
+
+Android स्वयं memory manage करता है। Background processes cleanup से unsaved काम बंद हो सकता है।"
         AlertDialog.Builder(this).setTitle("Advanced RAM Optimizer").setMessage(text)
             .setPositiveButton("Clean background processes") { _, _ ->
                 confirmShizukuAction("Android background processes को बंद करने की कोशिश करे? Unsaved work प्रभावित हो सकता है।") {
@@ -395,7 +410,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val total=mi.totalMem
         val available=mi.availMem
         val used=(total-available).coerceAtLeast(0L)
-        val msg="RAM total: "+bytes(total)+"\nAvailable now: "+bytes(available)+"\nIn use (approx.): "+bytes(used)+"\n\nAndroid खुद background processes manage करता है। यह ऐप दूसरे apps के processes जबरन बंद नहीं कर सकती।"
+        val msg="RAM total: "+bytes(total)+"
+Available now: "+bytes(available)+"
+In use (approx.): "+bytes(used)+"
+
+Android खुद background processes manage करता है। यह ऐप दूसरे apps के processes जबरन बंद नहीं कर सकती।"
         AlertDialog.Builder(this).setTitle("Smart Memory Optimizer").setMessage(msg)
             .setPositiveButton("Clear Assistant cache"){_,_->clearOwnCache()}
             .setNeutralButton("Running services"){_,_->startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))}
@@ -532,7 +551,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val total=s.blockCountLong*s.blockSizeLong
         val free=s.availableBlocksLong*s.blockSizeLong
         val cache=cacheDir.walkTopDown().filter{it.isFile}.sumOf{it.length()}
-        val msg="Internal total: "+bytes(total)+"\nFree: "+bytes(free)+"\nAssistant cache: "+bytes(cache)+"\n\nदूसरे apps का private cache Android manage करता है।"
+        val msg="Internal total: "+bytes(total)+"
+Free: "+bytes(free)+"
+Assistant cache: "+bytes(cache)+"
+
+दूसरे apps का private cache Android manage करता है।"
         AlertDialog.Builder(this).setTitle("Storage overview").setMessage(msg)
             .setPositiveButton("System storage"){_,_->startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))}
             .setNegativeButton("OK",null).show()
@@ -572,8 +595,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
                 val dup=groups.values.filter{it.size>1}; val extras=dup.sumOf{it.size-1}
                 runOnUiThread{
-                    val detail=if(dup.isEmpty()) "कोई exact duplicate नहीं मिली।" else "Groups: "+dup.size+"\nExtra copies: "+extras+"\n\n"+dup.take(30).joinToString("\n\n"){it.joinToString("\n")}
-                    AlertDialog.Builder(this).setTitle("Duplicate photo report").setMessage(detail+"\n\nGallery में review करके ही delete करें।")
+                    val detail=if(dup.isEmpty()) "कोई exact duplicate नहीं मिली।" else "Groups: "+dup.size+"
+Extra copies: "+extras+"
+
+"+dup.take(30).joinToString("
+
+"){it.joinToString("
+")}
+                    AlertDialog.Builder(this).setTitle("Duplicate photo report").setMessage(detail+"
+
+Gallery में review करके ही delete करें।")
                         .setPositiveButton("Open Gallery"){_,_->openGallery()}.setNegativeButton("Close",null).show()
                     status.text="Scan complete: "+extras+" duplicate copies."
                 }
