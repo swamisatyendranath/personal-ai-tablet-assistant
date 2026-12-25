@@ -38,6 +38,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var afterImagePermission: (() -> Unit)? = null
     private val vault by lazy { File(filesDir, "vault").apply { mkdirs() } }
     private val keyAlias = "personal_tablet_vault"
+    private lateinit var shizukuStatusView: TextView
+    private val shizukuStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val shizukuStatusRefresh = object : Runnable {
+        override fun run() {
+            refreshShizukuStatus()
+            if (!isFinishing) shizukuStatusHandler.postDelayed(this, 2500L)
+        }
+    }
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == 200) {
             if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -75,7 +83,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root = LinearLayout(this).apply { orientation = 1; setPadding(28, 32, 28, 40); setBackgroundColor(0xFF10131B.toInt()) }
         scroll.addView(root)
         root.addView(TextView(this).apply { text = "PERSONAL AI TABLET ASSISTANT"; textSize = 23f; setTextColor(0xFFFFD479.toInt()) })
-        root.addView(TextView(this).apply { text = "Xiaomi Pad • Hindi voice • Privacy-first"; textSize = 14f; setTextColor(0xFFCCD2DF.toInt()); setPadding(0,8,0,16) })
+        root.addView(TextView(this).apply { text = "Xiaomi Pad • Hindi voice • Privacy-first"; textSize = 14f; setTextColor(0xFFCCD2DF.toInt()); setPadding(0,8,0,10) })
+        shizukuStatusView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(12, 8, 12, 8)
+            isClickable = true
+            setOnClickListener { shizukuControl() }
+        }
+        root.addView(shizukuStatusView, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = (12 * resources.displayMetrics.density).toInt() })
+        refreshShizukuStatus()
         status = TextView(this).apply { text = "नमस्ते! सुविधा चुनें या हिंदी में आदेश दें।"; textSize = 16f; setTextColor(-1); setPadding(0,8,0,16) }
         root.addView(status)
         section("VOICE & DEVICE")
@@ -113,6 +130,41 @@ Android दूसरे apps का private cache चुपचाप साफ �
             textSize = 12f; setTextColor(0xFFB8C0CE.toInt())
         })
         setContentView(scroll)
+    }
+
+    private fun refreshShizukuStatus() {
+        if (!::shizukuStatusView.isInitialized) return
+        val running = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val granted = running && runCatching {
+            Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        val label = when {
+            !running -> "● Shizuku Stopped"
+            granted -> "● Shizuku Running  •  Access Granted"
+            else -> "● Shizuku Running  •  Permission Needed"
+        }
+        val color = when {
+            !running -> 0xFF8B3038.toInt()
+            granted -> 0xFF236B48.toInt()
+            else -> 0xFF8A641E.toInt()
+        }
+        shizukuStatusView.text = label
+        shizukuStatusView.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = 18f * resources.displayMetrics.density
+        }
+        shizukuStatusView.contentDescription = label + ". Tap to open Shizuku controls."
+    }
+
+    override fun onResume() {
+        super.onResume()
+        shizukuStatusHandler.removeCallbacks(shizukuStatusRefresh)
+        shizukuStatusHandler.post(shizukuStatusRefresh)
+    }
+
+    override fun onPause() {
+        shizukuStatusHandler.removeCallbacks(shizukuStatusRefresh)
+        super.onPause()
     }
 
     private fun shizukuControl() {
@@ -729,5 +781,5 @@ Gallery में review करके ही delete करें।")
     }
     override fun onRequestPermissionsResult(req:Int,perms:Array<out String>,grants:IntArray){super.onRequestPermissionsResult(req,perms,grants);if(req==34){val action=afterImagePermission;afterImagePermission=null;if(grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)action?.invoke() else say("Screenshots access permission नहीं मिली।")}else if((req==33 || req==32) && grants.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED)scanDuplicates() else if(req==33 || req==32)say("Photos permission नहीं मिली।")}
     override fun onInit(code:Int){if(code==TextToSpeech.SUCCESS)tts.language=Locale("hi","IN")}
-    override fun onDestroy(){Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
+    override fun onDestroy(){shizukuStatusHandler.removeCallbacks(shizukuStatusRefresh);Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);speech?.destroy();if(::tts.isInitialized)tts.shutdown();super.onDestroy()}
 }
