@@ -181,7 +181,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tools.addView(clear,LinearLayout.LayoutParams(0,-2,1f))
         wrap.addView(tools)
         wrap.addView(TextView(this).apply { text=rows.size.toString()+" photos • चयनित photos ही delete होंगी"; setPadding(8,8,8,8) })
-        wrap.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        wrap.addView(list,LinearLayout.LayoutParams(-1,(460 * resources.displayMetrics.density).toInt()))
         val dialog=AlertDialog.Builder(this).setTitle("Photos Manager").setView(wrap)
             .setPositiveButton("Delete selected",null).setNegativeButton("Close",null).create()
         selectAll.setOnClickListener { for(i in rows.indices) list.setItemChecked(i,true) }
