@@ -1,0 +1,14 @@
+# Keystores and signing secrets
+*.jks
+*.keystore
+*.b64
+keystore.properties
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
